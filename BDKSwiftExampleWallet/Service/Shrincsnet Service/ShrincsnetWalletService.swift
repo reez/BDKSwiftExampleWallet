@@ -229,7 +229,7 @@ final class ShrincsnetWalletService {
         // One address at a time, so that no question waits behind another. The explorer
         // has taken more than 20 s over one of these.
         for address in addresses {
-            history.append(try await shrincsnetClient.addressTransactions(address.address))
+            history.append(try await everyTransaction(of: address))
             inspect(Script(rawOutputScript: address.scriptPubkey), UInt64(addresses.count))
         }
         try await show(history, of: addresses, asking: asking)
@@ -248,7 +248,7 @@ final class ShrincsnetWalletService {
         var unusedInARow = 0
         while unusedInARow < Self.stopGap || scanned.count < locked({ addresses.count }) {
             let address = locked { self.address(at: scanned.count) }
-            let transactions = try await shrincsnetClient.addressTransactions(address.address)
+            let transactions = try await everyTransaction(of: address)
             inspect(UInt32(scanned.count), Script(rawOutputScript: address.scriptPubkey))
             unusedInARow = transactions.isEmpty ? unusedInARow + 1 : 0
             scanned.append(address)
@@ -384,6 +384,25 @@ final class ShrincsnetWalletService {
             }
         } catch ShrincsnetSigning.SignerError.Refused(let reason) {
             throw ShrincsnetServiceError.signerRefused(reason)
+        }
+    }
+
+    /// Every transaction that pays `address` or spends from it. The explorer gives a page at
+    /// a time, and the page that follows a transaction when asked for it. Past the last
+    /// transaction it answers with nothing, or with the first page again, so it is asked
+    /// until a page holds nothing new.
+    private func everyTransaction(
+        of address: SignerAddress
+    ) async throws -> [ShrincsnetTransaction] {
+        var transactions: [ShrincsnetTransaction] = []
+        var seen = Set<String>()
+        var after: String?
+        while true {
+            let page = try await shrincsnetClient.addressTransactions(address.address, after)
+            let new = page.filter { seen.insert($0.txid).inserted }
+            guard let last = page.last, !new.isEmpty else { return transactions }
+            transactions += new
+            after = last.txid
         }
     }
 

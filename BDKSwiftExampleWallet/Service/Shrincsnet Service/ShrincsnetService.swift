@@ -51,9 +51,14 @@ private struct ShrincsnetService {
     }
 
     /// The transactions that pay `address` or spend from it, newest first. The explorer gives
-    /// them a page at a time, and this reads the first page only.
-    func addressTransactions(address: String) async throws -> [ShrincsnetTransaction] {
-        let answer = try await send("\(Self.explorer)/api/address/\(address)/txs")
+    /// them a page at a time: the first page, or the page that follows the transaction
+    /// `after`.
+    func addressTransactions(
+        address: String,
+        after: String?
+    ) async throws -> [ShrincsnetTransaction] {
+        let page = after.map { "?after_txid=\($0)" } ?? ""
+        let answer = try await send("\(Self.explorer)/api/address/\(address)/txs\(page)")
         guard answer.status == 200,
             let transactions = try? JSONDecoder().decode(
                 [ShrincsnetTransaction].self,
@@ -91,7 +96,8 @@ private struct ShrincsnetService {
 
 struct ShrincsnetClient {
     let transactionHex: (_ txid: String) async throws -> String?
-    let addressTransactions: (_ address: String) async throws -> [ShrincsnetTransaction]
+    let addressTransactions:
+        (_ address: String, _ after: String?) async throws -> [ShrincsnetTransaction]
     let isTripwireTripped: () async throws -> Bool
     let broadcast: (_ transactionHex: String, _ txid: String) async throws -> ShrincsnetBroadcast
 }
@@ -99,7 +105,9 @@ struct ShrincsnetClient {
 extension ShrincsnetClient {
     static let live = Self(
         transactionHex: { try await ShrincsnetService().transactionHex(txid: $0) },
-        addressTransactions: { try await ShrincsnetService().addressTransactions(address: $0) },
+        addressTransactions: {
+            try await ShrincsnetService().addressTransactions(address: $0, after: $1)
+        },
         isTripwireTripped: { try await ShrincsnetService().isTripwireTripped() },
         broadcast: { try await ShrincsnetService().broadcast(transactionHex: $0, txid: $1) }
     )
