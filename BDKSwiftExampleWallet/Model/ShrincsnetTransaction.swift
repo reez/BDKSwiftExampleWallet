@@ -8,7 +8,7 @@
 import Foundation
 
 /// A transaction as shrincsnet's explorer describes it, in Esplora's JSON. Only what the wallet
-/// reads is kept.
+/// reads is kept. What a transaction pays is not: the wallet reads that from its bytes.
 struct ShrincsnetTransaction: Decodable, Equatable {
     struct Status: Decodable, Equatable {
         let confirmed: Bool
@@ -45,7 +45,6 @@ struct ShrincsnetTransaction: Decodable, Equatable {
 
     let txid: String
     let vin: [Input]
-    let vout: [Output]
     let fee: UInt64
     let weight: UInt64
     let status: Status

@@ -85,9 +85,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             ShrincsnetTransaction(
                 txid: txid,
                 vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
-                vout: [
-                    .init(scriptPubkey: Array(expected[0].scriptPubkey).hexString, value: 100_000)
-                ],
                 fee: 165,
                 weight: 657,
                 status: .init(confirmed: false, blockHeight: nil, blockHash: nil, blockTime: nil)
@@ -131,9 +128,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             ShrincsnetTransaction(
                 txid: secondTxid,
                 vin: [.init(txid: String(repeating: "22", count: 32), vout: 0, prevout: nil)],
-                vout: [
-                    .init(scriptPubkey: Array(expected[1].scriptPubkey).hexString, value: 70_000)
-                ],
                 fee: 165,
                 weight: 657,
                 status: .init(confirmed: false, blockHeight: nil, blockHash: nil, blockTime: nil)
@@ -211,13 +205,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                             value: 5_000_000_000
                         )
                     )
-                ],
-                vout: [
-                    .init(scriptPubkey: Array(script).hexString, value: value),
-                    .init(
-                        scriptPubkey: Array(faucet).hexString,
-                        value: 5_000_000_000 - value - 165
-                    ),
                 ],
                 fee: 165,
                 weight: 657,
@@ -392,7 +379,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             let funding = ShrincsnetTransaction(
                 txid: fundingTxid,
                 vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
-                vout: [.init(scriptPubkey: Array(first.scriptPubkey).hexString, value: 100_000)],
                 fee: 165,
                 weight: 657,
                 status: .init(
@@ -504,13 +490,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                             )
                         )
                     ],
-                    vout: [
-                        .init(scriptPubkey: Array(payToScript).hexString, value: 60_000),
-                        .init(
-                            scriptPubkey: Array(change.scriptPubkey).hexString,
-                            value: changeValue
-                        ),
-                    ],
                     fee: row.fee,
                     weight: sent.weight(),
                     status: isInBlock
@@ -610,7 +589,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             ShrincsnetTransaction(
                 txid: fundingTxid,
                 vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
-                vout: [.init(scriptPubkey: Array(first.scriptPubkey).hexString, value: 100_000)],
                 fee: 165,
                 weight: 657,
                 status: .init(
@@ -738,7 +716,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                             prevout: nil
                         )
                     ],
-                    vout: [.init(scriptPubkey: Array(first.scriptPubkey).hexString, value: value)],
                     fee: 165,
                     weight: 657,
                     status: .init(
@@ -837,12 +814,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                                 txid: Array(repeating: UInt8(index), count: 32).hexString,
                                 vout: 0,
                                 prevout: nil
-                            )
-                        ],
-                        vout: [
-                            .init(
-                                scriptPubkey: Array(addresses[index].scriptPubkey).hexString,
-                                value: UInt64(10_000 + index)
                             )
                         ],
                         fee: 165,
@@ -987,7 +958,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                     )
                 )
             ],
-            vout: [.init(scriptPubkey: Array(address.scriptPubkey).hexString, value: 100_000)],
             fee: 165,
             weight: 657,
             status: .init(
@@ -1049,6 +1019,142 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                     XCTAssertEqual(shown, [], name)
                     XCTAssertEqual(wallet.balance().total.toSat(), 0, name)
                 }
+            }
+        }
+    }
+
+    func testCoinsAndWhatIsSpentAreReadFromTheBytes() async throws {
+        let seed = Data((0..<32).map { UInt8($0) })
+        let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
+        let address = signer.newAddress()
+        let stranger = Data([0x51, 0x20]) + Data(repeating: 0x6D, count: 32)
+        let block = ShrincsnetTransaction.Status(
+            confirmed: true,
+            blockHeight: 1_232,
+            blockHash: String(repeating: "ab", count: 32),
+            blockTime: 1_796_939_798
+        )
+        // The first transaction has three outputs: a stranger's, then two of the wallet's, of
+        // 100,000 and 7,000 sats.
+        var first = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+        first += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 3])
+        first += withUnsafeBytes(of: UInt64(5_000).littleEndian) { Data($0) }
+        first += Data([34]) + stranger
+        first += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+        first += Data([34]) + address.scriptPubkey
+        first += withUnsafeBytes(of: UInt64(7_000).littleEndian) { Data($0) }
+        first += Data([34]) + address.scriptPubkey + Data([0, 0, 0, 0])
+        let firstTxid = try Transaction(transactionBytes: first).computeTxid().description
+        let funding = ShrincsnetTransaction(
+            txid: firstTxid,
+            vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+            fee: 165,
+            weight: 829,
+            status: block
+        )
+        // The second spends output 1 of the first, the 100,000 sats, and pays a stranger.
+        var second = Data([2, 0, 0, 0, 1]) + Data(firstTxid.hexStringToByteArray().reversed())
+        second += Data([1, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+        second += withUnsafeBytes(of: UInt64(99_000).littleEndian) { Data($0) }
+        second += Data([34]) + stranger + Data([0, 0, 0, 0])
+        let secondTxid = try Transaction(transactionBytes: second).computeTxid().description
+        // What the explorer's account says the second transaction spends, whether the
+        // explorer gives its bytes, and the outputs of the first that the wallet then holds.
+        // Its account only counts while the bytes are missing. Each row for a sync and for a
+        // full scan.
+        let rows: [(txid: String, vout: UInt32, hasBytes: Bool, held: [UInt32])] = [
+            (firstTxid, 1, true, [2]),
+            (firstTxid, 2, true, [2]),
+            (String(repeating: "cc", count: 32), 0, true, [2]),
+            (firstTxid, 1, false, [2]),
+            (firstTxid, 2, false, [1]),
+        ]
+
+        for (index, row) in rows.enumerated() {
+            for isFullScan in [false, true] {
+                let suite = UUID().uuidString
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                var listed = [funding]
+                var hexes = [firstTxid: Array(first).hexString]
+                let wallet = try ShrincsnetWalletService(
+                    seed: seed,
+                    shrincsnetClient: ShrincsnetClient(
+                        transactionHex: { hexes[$0] },
+                        addressTransactions: { $0 == address.address ? listed : [] },
+                        isTripwireTripped: { false },
+                        broadcast: { _, txid in .accepted(txid: txid) }
+                    ),
+                    defaults: defaults
+                )
+                XCTAssertEqual(wallet.nextUnusedAddress(), address)
+                let name = "row \(index), full scan \(isFullScan)"
+                let ask = {
+                    if isFullScan {
+                        try await wallet.fullScan()
+                    } else {
+                        try await wallet.sync()
+                    }
+                }
+                let values: [UInt32: UInt64] = [1: 100_000, 2: 7_000]
+
+                // Both of the wallet's outputs are found where the bytes have them.
+                try await ask()
+                let before = wallet.listUnspent().sorted { $0.outpoint.vout < $1.outpoint.vout }
+                XCTAssertEqual(before.map(\.outpoint.vout), [1, 2], name)
+                XCTAssertEqual(before.map { $0.txout.value.toSat() }, [100_000, 7_000], name)
+                XCTAssertEqual(wallet.balance().total.toSat(), 107_000, name)
+                XCTAssertEqual(
+                    wallet.txDetails(txid: try Txid.fromString(hex: firstTxid))?.received.toSat(),
+                    107_000,
+                    name
+                )
+
+                listed = [
+                    ShrincsnetTransaction(
+                        txid: secondTxid,
+                        vin: [
+                            .init(
+                                txid: row.txid,
+                                vout: row.vout,
+                                prevout: .init(
+                                    scriptPubkey: Array(address.scriptPubkey).hexString,
+                                    value: 100_000
+                                )
+                            )
+                        ],
+                        fee: 1_000,
+                        weight: 449,
+                        status: block
+                    ),
+                    funding,
+                ]
+                hexes[secondTxid] = row.hasBytes ? Array(second).hexString : nil
+                try await ask()
+
+                let held = wallet.listUnspent().sorted { $0.outpoint.vout < $1.outpoint.vout }
+                XCTAssertEqual(held.map(\.outpoint.vout), row.held, name)
+                XCTAssertEqual(
+                    held.map(\.outpoint.txid.description),
+                    row.held.map { _ in firstTxid },
+                    name
+                )
+                XCTAssertEqual(
+                    held.map { $0.txout.value.toSat() },
+                    row.held.compactMap { values[$0] },
+                    name
+                )
+                XCTAssertEqual(
+                    held.map { $0.txout.scriptPubkey.toBytes() },
+                    row.held.map { _ in address.scriptPubkey },
+                    name
+                )
+                XCTAssertEqual(
+                    wallet.balance().total.toSat(),
+                    row.held.compactMap { values[$0] }.reduce(0, +),
+                    name
+                )
+                XCTAssertEqual(wallet.transactions().count, row.hasBytes ? 2 : 1, name)
             }
         }
     }
@@ -1120,7 +1226,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             blockTime: 1_796_939_798
         )
         let address = "522013b52f845aa5f2f61a717d0983d1dbcb4733bd0e4d0941b5ea8fed2dda3f7ece"
-        let reward = "51206d030edcc13f0c1f701d1f1dd1b81b6bb4d119a4641413d3bea6066557327b9b"
         XCTAssertEqual(
             transactions,
             [
@@ -1137,10 +1242,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                             )
                         )
                     ],
-                    vout: [
-                        .init(scriptPubkey: address, value: 100_000),
-                        .init(scriptPubkey: reward, value: 4_999_899_835),
-                    ],
                     fee: 165,
                     weight: 657,
                     status: block
@@ -1155,17 +1256,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                             prevout: .init(scriptPubkey: address, value: 100_000)
                         )
                     ],
-                    vout: [
-                        .init(
-                            scriptPubkey: "0014d1a727ee95f07261a650d459a50f97cebf00a456",
-                            value: 60_000
-                        ),
-                        .init(
-                            scriptPubkey:
-                                "52203b955eb05e0783abb0228dd5b6cc8af600bda6be8c5c16b0965639d334c71eda",
-                            value: 39_075
-                        ),
-                    ],
                     fee: 925,
                     weight: 739,
                     status: block
@@ -1179,7 +1269,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                             prevout: nil
                         )
                     ],
-                    vout: [.init(scriptPubkey: reward, value: 5_000_000_000)],
                     fee: 0,
                     weight: 600,
                     status: .init(

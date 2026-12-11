@@ -406,11 +406,20 @@ final class ShrincsnetWalletService {
     /// What the explorer answered becomes what the wallet shows.
     private func apply(_ history: [[ShrincsnetTransaction]], of addresses: [SignerAddress]) {
         let scripts = Dictionary(
-            addresses.enumerated().map { (Array($0.element.scriptPubkey).hexString, $0.offset) },
+            addresses.enumerated().map { ($0.element.scriptPubkey, $0.offset) },
             uniquingKeysWith: { first, _ in first }
         )
-        // An address's history holds every transaction that spends one of its coins.
-        let spent = Set(history.joined().flatMap { $0.vin.map { "\($0.txid):\($0.vout)" } })
+        let own = Set(addresses.map { Array($0.scriptPubkey).hexString })
+        // What a transaction spends and what it pays are read from its bytes, which were
+        // checked against its txid. The explorer's account of what it spends only stands in
+        // while the bytes are missing. An address's history holds every transaction that
+        // spends one of its coins.
+        let spent = Set(
+            history.joined().flatMap { item in
+                rawTransactions[item.txid]?.input().map { Self.key($0.previousOutput) }
+                    ?? item.vin.map { "\($0.txid):\($0.vout)" }
+            }
+        )
         var entries: [String: Entry] = [:]
         var unspent: [Unspent] = []
         var used = Set<Int>()
@@ -419,20 +428,19 @@ final class ShrincsnetWalletService {
             for item in transactions where entries[item.txid] == nil {
                 guard let transaction = rawTransactions[item.txid] else { continue }
                 let chainPosition = Self.chainPosition(item.status)
+                // The bytes do not say what the coins a transaction spends were worth. That
+                // is the explorer's to say, and it is shown and never signed with.
                 let sent = item.vin.compactMap(\.prevout)
-                    .filter { scripts[$0.scriptPubkey] != nil }
+                    .filter { own.contains($0.scriptPubkey) }
                     .reduce(0) { $0 + $1.value }
                 var received: UInt64 = 0
-                for (vout, output) in item.vout.enumerated() {
-                    guard let owner = scripts[output.scriptPubkey] else { continue }
-                    received += output.value
+                for (vout, output) in transaction.output().enumerated() {
+                    guard let owner = scripts[output.scriptPubkey.toBytes()] else { continue }
+                    received += output.value.toSat()
                     guard !spent.contains("\(item.txid):\(vout)") else { continue }
                     let coin = ShrincsnetCoin(
                         outpoint: OutPoint(txid: transaction.computeTxid(), vout: UInt32(vout)),
-                        txout: TxOut(
-                            value: Amount.fromSat(satoshi: output.value),
-                            scriptPubkey: Script(rawOutputScript: addresses[owner].scriptPubkey)
-                        ),
+                        txout: output,
                         address: addresses[owner]
                     )
                     unspent.append(
