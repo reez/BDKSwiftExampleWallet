@@ -1,0 +1,1193 @@
+//
+//  BDKSwiftExampleWalletShrincsnetWalletServiceTests.swift
+//  BDKSwiftExampleWalletTests
+//
+//  Created by Matthew Ramsden on 12/10/26.
+//
+
+import BitcoinDevKit
+import ShrincsnetSigning
+import XCTest
+
+@testable import BDKSwiftExampleWallet
+
+final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
+
+    func testSignerSeedFollowsFromTheRecoveryWords() throws {
+        // Worked out apart from this code, in Python: BIP39's seed with no passphrase, then
+        // BIP32's hardened steps m/360'/1'/0'.
+        let rows = [
+            (
+                Array(repeating: "abandon", count: 11).joined(separator: " ") + " about",
+                "e9dd68860c870cb588c0e5f5e108343a6ded075d7bfa09ba3ead84b646d87b63"
+            ),
+            (
+                "legal winner thank year wave sausage worth useful legal winner thank yellow",
+                "ccce27c420c232e728cd10918487c210c8eb290dda3099ebdf727e30a50c3fbf"
+            ),
+        ]
+
+        for (words, expected) in rows {
+            for networkKind in [NetworkKind.test, .main] {
+                let seed = try ShrincsnetWalletService.seed(
+                    mnemonic: Mnemonic.fromString(mnemonic: words),
+                    networkKind: networkKind
+                )
+                XCTAssertEqual(Array(seed).hexString, expected, words)
+            }
+        }
+    }
+
+    func testReceiveAddressIsTheSignersAndTheSameAfterAStart() async throws {
+        let seed = Data((0..<32).map { UInt8($0) })
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
+        let expected = [signer.newAddress(), signer.newAddress(), signer.newAddress()]
+        var listed: [String: [ShrincsnetTransaction]] = [:]
+        var hexes: [String: String] = [:]
+        let client = ShrincsnetClient(
+            requestCoins: { _, _ in "" },
+            transactionHex: { hexes[$0] },
+            addressTransactions: { listed[$0] ?? [] },
+            isTripwireTripped: { false },
+            broadcast: { _, txid in .accepted(txid: txid) },
+            transactionURL: { _ in nil }
+        )
+        let unreachable = ShrincsnetClient(
+            requestCoins: { _, _ in throw ShrincsnetServiceError.invalidURL },
+            transactionHex: { _ in throw ShrincsnetServiceError.invalidURL },
+            addressTransactions: { _ in throw ShrincsnetServiceError.invalidURL },
+            isTripwireTripped: { throw ShrincsnetServiceError.invalidURL },
+            broadcast: { _, _ in throw ShrincsnetServiceError.invalidURL },
+            transactionURL: { _ in nil }
+        )
+        let count = { defaults.integer(forKey: ShrincsnetWalletService.addressCountKey) }
+
+        // A wallet that has been paid nothing shows its first address, however often asked.
+        let wallet = try ShrincsnetWalletService(
+            seed: seed,
+            shrincsnetClient: client,
+            defaults: defaults
+        )
+        XCTAssertEqual(wallet.nextUnusedAddress(), expected[0])
+        XCTAssertEqual(wallet.nextUnusedAddress(), expected[0])
+        XCTAssertEqual(count(), 1)
+        try await wallet.sync()
+        XCTAssertEqual(wallet.nextUnusedAddress(), expected[0])
+        XCTAssertEqual(count(), 1)
+
+        // Once the first address is paid, the wallet shows the second.
+        var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+        raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+        raw += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+        raw += Data([34]) + expected[0].scriptPubkey + Data([0, 0, 0, 0])
+        let txid = try Transaction(transactionBytes: raw).computeTxid().description
+        hexes[txid] = Array(raw).hexString
+        listed[expected[0].address] = [
+            ShrincsnetTransaction(
+                txid: txid,
+                vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+                vout: [
+                    .init(scriptPubkey: Array(expected[0].scriptPubkey).hexString, value: 100_000)
+                ],
+                fee: 165,
+                weight: 657,
+                status: .init(confirmed: false, blockHeight: nil, blockHash: nil, blockTime: nil)
+            )
+        ]
+        try await wallet.sync()
+        XCTAssertEqual(wallet.nextUnusedAddress(), expected[1])
+        XCTAssertEqual(count(), 2)
+
+        // After a start of the app the wallet shows the same address, before it has asked
+        // the explorer anything.
+        let restarted = try ShrincsnetWalletService(
+            seed: seed,
+            shrincsnetClient: unreachable,
+            defaults: defaults
+        )
+        XCTAssertEqual(restarted.nextUnusedAddress(), expected[1])
+        XCTAssertEqual(restarted.balance().total.toSat(), 0)
+        XCTAssertEqual(count(), 2)
+
+        // And once it has asked, it shows what the first wallet showed.
+        let synced = try ShrincsnetWalletService(
+            seed: seed,
+            shrincsnetClient: client,
+            defaults: defaults
+        )
+        try await synced.sync()
+        XCTAssertEqual(synced.balance().total.toSat(), 100_000)
+        XCTAssertEqual(synced.nextUnusedAddress(), expected[1])
+        XCTAssertEqual(count(), 2)
+
+        // A paid address that was never looked at still counts: the wallet is paid on its
+        // second address, and is closed before it shows its third.
+        var second = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x22, count: 32)
+        second += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+        second += withUnsafeBytes(of: UInt64(70_000).littleEndian) { Data($0) }
+        second += Data([34]) + expected[1].scriptPubkey + Data([0, 0, 0, 0])
+        let secondTxid = try Transaction(transactionBytes: second).computeTxid().description
+        hexes[secondTxid] = Array(second).hexString
+        listed[expected[1].address] = [
+            ShrincsnetTransaction(
+                txid: secondTxid,
+                vin: [.init(txid: String(repeating: "22", count: 32), vout: 0, prevout: nil)],
+                vout: [
+                    .init(scriptPubkey: Array(expected[1].scriptPubkey).hexString, value: 70_000)
+                ],
+                fee: 165,
+                weight: 657,
+                status: .init(confirmed: false, blockHeight: nil, blockHash: nil, blockTime: nil)
+            )
+        ]
+        try await synced.sync()
+        XCTAssertEqual(count(), 3)
+        let closedEarly = try ShrincsnetWalletService(
+            seed: seed,
+            shrincsnetClient: unreachable,
+            defaults: defaults
+        )
+        XCTAssertEqual(closedEarly.nextUnusedAddress(), expected[2])
+
+        // How far a wallet has got is kept apart from its seed: with nothing kept, the same
+        // seed starts at its first address again.
+        let otherSuite = UUID().uuidString
+        let otherDefaults = try XCTUnwrap(UserDefaults(suiteName: otherSuite))
+        defer { otherDefaults.removePersistentDomain(forName: otherSuite) }
+        let fresh = try ShrincsnetWalletService(
+            seed: seed,
+            shrincsnetClient: unreachable,
+            defaults: otherDefaults
+        )
+        XCTAssertEqual(fresh.nextUnusedAddress(), expected[0])
+    }
+
+    func testSyncShowsWhatTheExplorerLists() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var listed: [String: [ShrincsnetTransaction]] = [:]
+        var hexes: [String: String] = [:]
+        var isExplorerDown = false
+        let wallet = try ShrincsnetWalletService(
+            seed: Data((0..<32).map { UInt8($0) }),
+            shrincsnetClient: ShrincsnetClient(
+                requestCoins: { _, _ in "" },
+                transactionHex: { hexes[$0] },
+                addressTransactions: {
+                    if isExplorerDown {
+                        throw ShrincsnetServiceError.explorer(status: 500, body: "")
+                    }
+                    return listed[$0] ?? []
+                },
+                isTripwireTripped: { false },
+                broadcast: { _, txid in .accepted(txid: txid) },
+                transactionURL: { _ in nil }
+            ),
+            defaults: defaults
+        )
+        // A transaction as the faucet makes one: it pays `value` to `script` and the rest of
+        // its own coin back to itself. With it, the explorer's account of it at `height`, or
+        // unconfirmed.
+        let payment: (Data, UInt64, UInt8, UInt32?) throws -> ShrincsnetTransaction = {
+            script,
+            value,
+            tag,
+            height in
+            let faucet = Data([0x51, 0x20]) + Data(repeating: 0x6D, count: 32)
+            var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: tag, count: 32)
+            raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 2])
+            raw += withUnsafeBytes(of: value.littleEndian) { Data($0) }
+            raw += Data([34]) + script
+            raw += withUnsafeBytes(of: (5_000_000_000 - value - 165).littleEndian) { Data($0) }
+            raw += Data([34]) + faucet + Data([0, 0, 0, 0])
+            let txid = try Transaction(transactionBytes: raw).computeTxid().description
+            hexes[txid] = Array(raw).hexString
+            return ShrincsnetTransaction(
+                txid: txid,
+                vin: [
+                    .init(
+                        txid: Array(repeating: tag, count: 32).hexString,
+                        vout: 0,
+                        prevout: .init(
+                            scriptPubkey: "00140e94af3271e954b314b1909eba9151ccfbd4b182",
+                            value: 5_000_000_000
+                        )
+                    )
+                ],
+                vout: [
+                    .init(scriptPubkey: Array(script).hexString, value: value),
+                    .init(
+                        scriptPubkey: Array(faucet).hexString,
+                        value: 5_000_000_000 - value - 165
+                    ),
+                ],
+                fee: 165,
+                weight: 657,
+                status: .init(
+                    confirmed: height != nil,
+                    blockHeight: height,
+                    blockHash: height.map { _ in String(repeating: "ab", count: 32) },
+                    blockTime: height.map { _ in 1_796_939_798 }
+                )
+            )
+        }
+
+        // The first address is paid in a block. The second is paid and not yet in one.
+        let first = wallet.nextUnusedAddress()
+        let confirmed = try payment(first.scriptPubkey, 100_000, 0x11, 1_232)
+        listed[first.address] = [confirmed]
+        try await wallet.sync()
+        let second = wallet.nextUnusedAddress()
+        let unconfirmed = try payment(second.scriptPubkey, 40_000, 0x22, nil)
+        // A transaction the explorer lists and cannot give the bytes of is left out.
+        let missing = try payment(second.scriptPubkey, 7_000, 0x33, nil)
+        hexes[missing.txid] = nil
+        listed[second.address] = [unconfirmed, missing]
+        var inspected: [(script: Data, total: UInt64)] = []
+        try await wallet.sync { script, total in inspected.append((script.toBytes(), total)) }
+
+        XCTAssertEqual(Set(inspected.map(\.script)), [first.scriptPubkey, second.scriptPubkey])
+        XCTAssertEqual(inspected.map(\.total), [2, 2])
+
+        let balance = wallet.balance()
+        XCTAssertEqual(balance.confirmed.toSat(), 100_000)
+        XCTAssertEqual(balance.untrustedPending.toSat(), 40_000)
+        XCTAssertEqual(balance.trustedPending.toSat(), 0)
+        XCTAssertEqual(balance.immature.toSat(), 0)
+        XCTAssertEqual(balance.trustedSpendable.toSat(), 100_000)
+        XCTAssertEqual(balance.total.toSat(), 140_000)
+
+        // Newest first: what is not in a block yet, then the block.
+        let transactions = wallet.transactions()
+        XCTAssertEqual(
+            transactions.map { $0.transaction.computeTxid().description },
+            [unconfirmed.txid, confirmed.txid]
+        )
+        guard case .unconfirmed = transactions[0].chainPosition,
+            case .confirmed(let blockTime, _) = transactions[1].chainPosition
+        else { return XCTFail("the first is unconfirmed, the second confirmed") }
+        XCTAssertEqual(blockTime.blockId.height, 1_232)
+        XCTAssertEqual(blockTime.confirmationTime, 1_796_939_798)
+
+        let confirmedTransaction = transactions[1].transaction
+        let details = try XCTUnwrap(wallet.txDetails(txid: confirmedTransaction.computeTxid()))
+        XCTAssertEqual(details.received.toSat(), 100_000)
+        XCTAssertEqual(details.sent.toSat(), 0)
+        XCTAssertEqual(details.balanceDelta, 100_000)
+        XCTAssertEqual(details.fee?.toSat(), 165)
+        // 165 sats over 657 weight units is 251 sats for each thousand.
+        XCTAssertEqual(details.feeRate?.toSatPerKwu(), 251)
+        XCTAssertEqual(details.tx.computeTxid().description, confirmed.txid)
+        XCTAssertNil(
+            wallet.txDetails(txid: try Txid.fromString(hex: String(repeating: "07", count: 32)))
+        )
+
+        let unspent = wallet.listUnspent().sorted { $0.derivationIndex < $1.derivationIndex }
+        XCTAssertEqual(
+            unspent.map(\.outpoint.txid.description),
+            [confirmed.txid, unconfirmed.txid]
+        )
+        XCTAssertEqual(unspent.map(\.outpoint.vout), [0, 0])
+        XCTAssertEqual(unspent.map { $0.txout.value.toSat() }, [100_000, 40_000])
+        XCTAssertEqual(
+            unspent.map { $0.txout.scriptPubkey.toBytes() },
+            [first.scriptPubkey, second.scriptPubkey]
+        )
+        XCTAssertEqual(unspent.map(\.derivationIndex), [0, 1])
+        XCTAssertEqual(unspent.map(\.isSpent), [false, false])
+
+        let values = wallet.sentAndReceived(tx: confirmedTransaction)
+        XCTAssertEqual(values.received.toSat(), 100_000)
+        XCTAssertEqual(values.sent.toSat(), 0)
+        XCTAssertEqual(try wallet.calculateFee(tx: confirmedTransaction).toSat(), 165)
+        // 165 sats over the 137 vbytes of the transaction made above, rounded up.
+        XCTAssertEqual(try wallet.calculateFeeRate(tx: confirmedTransaction), 2)
+        // A transaction the wallet has not seen: one input, and one output of a single sat.
+        let stranger = try Transaction(
+            transactionBytes: Data([2, 0, 0, 0, 1]) + Data(repeating: 0x44, count: 32)
+                + Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+                + Data([1, 0x51, 0, 0, 0, 0])
+        )
+        XCTAssertThrowsError(try wallet.calculateFee(tx: stranger)) {
+            XCTAssertEqual($0 as? ShrincsnetServiceError, .notBuiltHere)
+        }
+
+        // An explorer that does not answer leaves what the wallet shows as it was.
+        isExplorerDown = true
+        do {
+            try await wallet.sync()
+            XCTFail("the explorer is down")
+        } catch {
+            XCTAssertEqual(
+                error as? ShrincsnetServiceError,
+                .explorer(status: 500, body: "")
+            )
+        }
+        XCTAssertEqual(wallet.balance().total.toSat(), 140_000)
+        XCTAssertEqual(wallet.transactions().count, 2)
+    }
+
+    func testSendThroughEachLeaf() async throws {
+        // What Settings holds, whether the Tripwire has tripped, and the spend that follows:
+        // the sizes of its witness, its weight once signed, and the fee BDK set for it before
+        // it was signed, at 5 sats a vbyte.
+        let rows: [(stored: String?, tripped: Bool, witness: [Int], weight: UInt64, fee: UInt64)] =
+            [
+                (nil, false, [132, 68, 33], 739, 925),
+                ("p521", false, [132, 68, 33], 739, 925),
+                ("shrincs", false, [5_778, 51, 33], 6_370, 7_963),
+                ("p521", true, [5_778, 51, 33], 6_370, 7_963),
+                ("neither", false, [132, 68, 33], 739, 925),
+            ]
+
+        for row in rows {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(row.stored, forKey: ShrincsnetLeaf.storageKey)
+            var listed: [String: [ShrincsnetTransaction]] = [:]
+            var hexes: [String: String] = [:]
+            var broadcasts: [(hex: String, txid: String)] = []
+            let service = try ShrincsnetWalletService(
+                seed: Data((0..<32).map { UInt8($0) }),
+                shrincsnetClient: ShrincsnetClient(
+                    requestCoins: { _, _ in "" },
+                    transactionHex: { hexes[$0] },
+                    addressTransactions: { listed[$0] ?? [] },
+                    isTripwireTripped: { row.tripped },
+                    broadcast: { hex, txid in
+                        broadcasts.append((hex, txid))
+                        return .accepted(txid: txid)
+                    },
+                    transactionURL: { _ in nil }
+                ),
+                defaults: defaults
+            )
+            let key = DescriptorSecretKey(
+                networkKind: .test,
+                mnemonic: Mnemonic(wordCount: .words12),
+                password: nil
+            )
+            let wallet = try Wallet(
+                descriptor: Descriptor.newBip86(
+                    secretKey: key,
+                    keychainKind: .external,
+                    networkKind: .test
+                ),
+                changeDescriptor: Descriptor.newBip86(
+                    secretKey: key,
+                    keychainKind: .internal,
+                    networkKind: .test
+                ),
+                network: .signet,
+                persister: Persister.newInMemory()
+            )
+            let payTo = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+            let payToScript = try Address(address: payTo, network: .signet).scriptPubkey().toBytes()
+
+            // The wallet's first address is paid 100,000 sats, in a block.
+            let first = service.nextUnusedAddress()
+            var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+            raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+            raw += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+            raw += Data([34]) + first.scriptPubkey + Data([0, 0, 0, 0])
+            let fundingTxid = try Transaction(transactionBytes: raw).computeTxid().description
+            hexes[fundingTxid] = Array(raw).hexString
+            let funding = ShrincsnetTransaction(
+                txid: fundingTxid,
+                vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+                vout: [.init(scriptPubkey: Array(first.scriptPubkey).hexString, value: 100_000)],
+                fee: 165,
+                weight: 657,
+                status: .init(
+                    confirmed: true,
+                    blockHeight: 1_232,
+                    blockHash: String(repeating: "ab", count: 32),
+                    blockTime: 1_796_939_798
+                )
+            )
+            listed[first.address] = [funding]
+            try await service.sync()
+            let change = service.nextUnusedAddress()
+            let changeValue = 40_000 - row.fee
+
+            // Built: the fee is known before anything is signed.
+            let psbt = try service.buildTransaction(
+                wallet: wallet,
+                address: payTo,
+                amount: 60_000,
+                feeRate: 5,
+                network: .signet
+            )
+            let unsigned = try psbt.extractTx()
+            XCTAssertEqual(try service.calculateFee(tx: unsigned).toSat(), row.fee)
+            XCTAssertEqual(service.sentAndReceived(tx: unsigned).sent.toSat(), 100_000)
+            XCTAssertEqual(service.sentAndReceived(tx: unsigned).received.toSat(), changeValue)
+            XCTAssertEqual(service.balance().total.toSat(), 100_000)
+            XCTAssertTrue(broadcasts.isEmpty)
+
+            // Sent: their node is handed the signed transaction.
+            let txid = try await service.send(psbt: psbt)
+            XCTAssertEqual(broadcasts.count, 1)
+            let sent = try Transaction(
+                transactionBytes: Data(broadcasts[0].hex.hexStringToByteArray())
+            )
+            XCTAssertEqual(txid.description, unsigned.computeTxid().description)
+            XCTAssertEqual(broadcasts[0].txid, txid.description)
+            XCTAssertEqual(sent.computeTxid().description, txid.description)
+            XCTAssertEqual(sent.input().count, 1)
+            XCTAssertEqual(sent.input().first?.witness.map(\.count), row.witness)
+            XCTAssertEqual(sent.input().first?.previousOutput.txid.description, fundingTxid)
+            XCTAssertEqual(sent.input().first?.previousOutput.vout, 0)
+            XCTAssertEqual(sent.output().map { $0.value.toSat() }, [60_000, changeValue])
+            XCTAssertEqual(
+                sent.output().map { $0.scriptPubkey.toBytes() },
+                [payToScript, change.scriptPubkey]
+            )
+            XCTAssertEqual(sent.weight(), row.weight)
+
+            // The wallet shows the spend at once: the coin is gone and the change is its own.
+            let after = service.balance()
+            XCTAssertEqual(after.confirmed.toSat(), 0)
+            XCTAssertEqual(after.trustedPending.toSat(), changeValue)
+            XCTAssertEqual(after.untrustedPending.toSat(), 0)
+            XCTAssertEqual(after.total.toSat(), changeValue)
+            XCTAssertEqual(
+                service.transactions().map { $0.transaction.computeTxid().description },
+                [txid.description, fundingTxid]
+            )
+            let details = try XCTUnwrap(service.txDetails(txid: txid))
+            XCTAssertEqual(details.sent.toSat(), 100_000)
+            XCTAssertEqual(details.received.toSat(), changeValue)
+            XCTAssertEqual(details.balanceDelta, -Int64(60_000 + row.fee))
+            XCTAssertEqual(details.fee?.toSat(), row.fee)
+            XCTAssertEqual(
+                service.listUnspent().map(\.outpoint.txid.description),
+                [txid.description]
+            )
+            XCTAssertEqual(service.listUnspent().map(\.outpoint.vout), [1])
+            XCTAssertEqual(service.listUnspent().map(\.derivationIndex), [1])
+            XCTAssertNotEqual(service.nextUnusedAddress(), change)
+            XCTAssertNotEqual(service.nextUnusedAddress(), first)
+            XCTAssertEqual(defaults.integer(forKey: ShrincsnetWalletService.addressCountKey), 3)
+
+            // A transaction is sent once.
+            do {
+                _ = try await service.send(psbt: psbt)
+                XCTFail("the spend was already sent")
+            } catch {
+                XCTAssertEqual(error as? ShrincsnetServiceError, .notBuiltHere)
+            }
+            XCTAssertEqual(broadcasts.count, 1)
+
+            // The explorer has not heard of the spend yet. The wallet goes on showing it.
+            try await service.sync()
+            XCTAssertEqual(service.balance().confirmed.toSat(), 0)
+            XCTAssertEqual(service.balance().total.toSat(), changeValue)
+            XCTAssertEqual(service.transactions().count, 2)
+            XCTAssertNotEqual(service.nextUnusedAddress(), change)
+
+            // The explorer lists the spend, first as not yet in a block and then in one. Now
+            // the wallet shows the explorer's account of it.
+            let inBlock = ShrincsnetTransaction.Status(
+                confirmed: true,
+                blockHeight: 1_233,
+                blockHash: String(repeating: "cd", count: 32),
+                blockTime: 1_796_940_000
+            )
+            let spends = [false, true].map { isInBlock in
+                ShrincsnetTransaction(
+                    txid: txid.description,
+                    vin: [
+                        .init(
+                            txid: fundingTxid,
+                            vout: 0,
+                            prevout: .init(
+                                scriptPubkey: Array(first.scriptPubkey).hexString,
+                                value: 100_000
+                            )
+                        )
+                    ],
+                    vout: [
+                        .init(scriptPubkey: Array(payToScript).hexString, value: 60_000),
+                        .init(
+                            scriptPubkey: Array(change.scriptPubkey).hexString,
+                            value: changeValue
+                        ),
+                    ],
+                    fee: row.fee,
+                    weight: sent.weight(),
+                    status: isInBlock
+                        ? inBlock
+                        : .init(confirmed: false, blockHeight: nil, blockHash: nil, blockTime: nil)
+                )
+            }
+            listed[first.address] = [spends[0], funding]
+            listed[change.address] = [spends[0]]
+            try await service.sync()
+            XCTAssertEqual(service.balance().confirmed.toSat(), 0)
+            XCTAssertEqual(service.balance().trustedPending.toSat(), changeValue)
+            XCTAssertEqual(service.balance().untrustedPending.toSat(), 0)
+            XCTAssertEqual(service.transactions().count, 2)
+            XCTAssertEqual(service.listUnspent().map(\.outpoint.vout), [1])
+
+            listed[first.address] = [spends[1], funding]
+            listed[change.address] = [spends[1]]
+            try await service.sync()
+            XCTAssertEqual(service.balance().confirmed.toSat(), changeValue)
+            XCTAssertEqual(service.balance().trustedPending.toSat(), 0)
+            XCTAssertEqual(service.balance().total.toSat(), changeValue)
+            XCTAssertEqual(
+                service.transactions().map { $0.transaction.computeTxid().description },
+                [txid.description, fundingTxid]
+            )
+            guard case .confirmed(let blockTime, _) = service.transactions()[0].chainPosition
+            else { return XCTFail("the spend is in a block") }
+            XCTAssertEqual(blockTime.blockId.height, 1_233)
+            let listedDetails = try XCTUnwrap(service.txDetails(txid: txid))
+            XCTAssertEqual(listedDetails.sent.toSat(), 100_000)
+            XCTAssertEqual(listedDetails.received.toSat(), changeValue)
+            XCTAssertEqual(listedDetails.fee?.toSat(), row.fee)
+            XCTAssertEqual(service.listUnspent().map(\.outpoint.vout), [1])
+            XCTAssertEqual(service.listUnspent().map(\.derivationIndex), [1])
+
+            // From here the explorer is the one to say. If it stops listing the spend, the
+            // wallet stops showing it.
+            listed[first.address] = [funding]
+            listed[change.address] = []
+            try await service.sync()
+            XCTAssertEqual(service.balance().confirmed.toSat(), 100_000)
+            XCTAssertEqual(service.transactions().count, 1)
+        }
+    }
+
+    func testARefusedSpendChangesNothing() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var listed: [String: [ShrincsnetTransaction]] = [:]
+        var hexes: [String: String] = [:]
+        var answer: Result<ShrincsnetBroadcast?, ShrincsnetServiceError> = .success(nil)
+        var broadcasts = 0
+        let service = try ShrincsnetWalletService(
+            seed: Data((0..<32).map { UInt8($0) }),
+            shrincsnetClient: ShrincsnetClient(
+                requestCoins: { _, _ in "" },
+                transactionHex: { hexes[$0] },
+                addressTransactions: { listed[$0] ?? [] },
+                isTripwireTripped: { false },
+                broadcast: { _, txid in
+                    broadcasts += 1
+                    return try answer.get() ?? .accepted(txid: txid)
+                },
+                transactionURL: { _ in nil }
+            ),
+            defaults: defaults
+        )
+        let key = DescriptorSecretKey(
+            networkKind: .test,
+            mnemonic: Mnemonic(wordCount: .words12),
+            password: nil
+        )
+        let wallet = try Wallet(
+            descriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .external,
+                networkKind: .test
+            ),
+            changeDescriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .internal,
+                networkKind: .test
+            ),
+            network: .signet,
+            persister: Persister.newInMemory()
+        )
+        let payTo = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+        let first = service.nextUnusedAddress()
+        var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+        raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+        raw += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+        raw += Data([34]) + first.scriptPubkey + Data([0, 0, 0, 0])
+        let funding = try Transaction(transactionBytes: raw)
+        let fundingTxid = funding.computeTxid().description
+        hexes[fundingTxid] = Array(raw).hexString
+        listed[first.address] = [
+            ShrincsnetTransaction(
+                txid: fundingTxid,
+                vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+                vout: [.init(scriptPubkey: Array(first.scriptPubkey).hexString, value: 100_000)],
+                fee: 165,
+                weight: 657,
+                status: .init(
+                    confirmed: true,
+                    blockHeight: 1_232,
+                    blockHash: String(repeating: "ab", count: 32),
+                    blockTime: 1_796_939_798
+                )
+            )
+        ]
+        try await service.sync()
+        let psbt = try service.buildTransaction(
+            wallet: wallet,
+            address: payTo,
+            amount: 60_000,
+            feeRate: 5,
+            network: .signet
+        )
+
+        // Their node refuses, or the explorer says something that is not an answer.
+        let failures: [(answer: ShrincsnetBroadcast?, thrown: ShrincsnetServiceError)] = [
+            (.refused(reason: "no"), .refused("no")),
+            (nil, .explorer(status: 502, body: "bad gateway")),
+        ]
+        for (index, failure) in failures.enumerated() {
+            answer = failure.answer.map { .success($0) } ?? .failure(failure.thrown)
+            do {
+                _ = try await service.send(psbt: psbt)
+                XCTFail("the spend was not taken")
+            } catch {
+                XCTAssertEqual(error as? ShrincsnetServiceError, failure.thrown)
+            }
+            XCTAssertEqual(broadcasts, index + 1)
+            XCTAssertEqual(service.balance().confirmed.toSat(), 100_000)
+            XCTAssertEqual(service.balance().total.toSat(), 100_000)
+            XCTAssertEqual(service.transactions().count, 1)
+            XCTAssertEqual(service.listUnspent().map(\.outpoint.txid.description), [fundingTxid])
+        }
+
+        // A PSBT of the same coin that the wallet did not build is not signed or sent.
+        let ownCoin = ShrincsnetCoin(
+            outpoint: OutPoint(txid: funding.computeTxid(), vout: 0),
+            txout: funding.output()[0],
+            address: first
+        )
+        let foreign = try ShrincsnetPsbt.build(
+            wallet: wallet,
+            coin: ownCoin,
+            satisfactionWeight: first.p521SatisfactionWeight,
+            payTo: try Address(address: payTo, network: .signet).scriptPubkey(),
+            amount: 61_000,
+            change: service.nextUnusedAddress(),
+            feeRate: 5
+        )
+        answer = .success(nil)
+        do {
+            _ = try await service.send(psbt: foreign)
+            XCTFail("the wallet did not build this")
+        } catch {
+            XCTAssertEqual(error as? ShrincsnetServiceError, .notBuiltHere)
+        }
+        XCTAssertEqual(broadcasts, 2)
+
+        // What was refused can be sent again.
+        let txid = try await service.send(psbt: psbt)
+        XCTAssertEqual(broadcasts, 3)
+        XCTAssertEqual(txid.description, try psbt.extractTx().computeTxid().description)
+        XCTAssertEqual(service.balance().total.toSat(), 39_075)
+    }
+
+    func testBuildSpendsTheSmallestCoinThatCoversTheAmountAndTheFee() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var listed: [String: [ShrincsnetTransaction]] = [:]
+        var hexes: [String: String] = [:]
+        let service = try ShrincsnetWalletService(
+            seed: Data((0..<32).map { UInt8($0) }),
+            shrincsnetClient: ShrincsnetClient(
+                requestCoins: { _, _ in "" },
+                transactionHex: { hexes[$0] },
+                addressTransactions: { listed[$0] ?? [] },
+                isTripwireTripped: { false },
+                broadcast: { _, txid in .accepted(txid: txid) },
+                transactionURL: { _ in nil }
+            ),
+            defaults: defaults
+        )
+        let key = DescriptorSecretKey(
+            networkKind: .test,
+            mnemonic: Mnemonic(wordCount: .words12),
+            password: nil
+        )
+        let wallet = try Wallet(
+            descriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .external,
+                networkKind: .test
+            ),
+            changeDescriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .internal,
+                networkKind: .test
+            ),
+            network: .signet,
+            persister: Persister.newInMemory()
+        )
+
+        // Three coins on the wallet's first address, not listed in order of size.
+        let first = service.nextUnusedAddress()
+        var coins: [UInt64: String] = [:]
+        for (tag, value) in [(UInt8(0x11), UInt64(50_000)), (0x22, 100_000), (0x33, 60_300)] {
+            var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: tag, count: 32)
+            raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+            raw += withUnsafeBytes(of: value.littleEndian) { Data($0) }
+            raw += Data([34]) + first.scriptPubkey + Data([0, 0, 0, 0])
+            let txid = try Transaction(transactionBytes: raw).computeTxid().description
+            hexes[txid] = Array(raw).hexString
+            coins[value] = txid
+            listed[first.address, default: []].append(
+                ShrincsnetTransaction(
+                    txid: txid,
+                    vin: [
+                        .init(
+                            txid: Array(repeating: tag, count: 32).hexString,
+                            vout: 0,
+                            prevout: nil
+                        )
+                    ],
+                    vout: [.init(scriptPubkey: Array(first.scriptPubkey).hexString, value: value)],
+                    fee: 165,
+                    weight: 657,
+                    status: .init(
+                        confirmed: true,
+                        blockHeight: 1_232,
+                        blockHash: String(repeating: "ab", count: 32),
+                        blockTime: 1_796_939_798
+                    )
+                )
+            )
+        }
+        try await service.sync()
+        XCTAssertEqual(service.balance().total.toSat(), 210_300)
+
+        // The amount, the fee rate, and the coin spent. BDK's fee for a P-521 spend with no
+        // change is 143 sats at 1 sat a vbyte, so a coin covers an amount up to 143 sats under
+        // its value.
+        let rows: [(amount: UInt64, feeRate: UInt64, coin: UInt64?)] = [
+            (40_000, 1, 50_000),
+            (49_857, 1, 50_000),
+            (49_858, 1, 60_300),
+            (50_000, 1, 60_300),
+            (55_000, 1, 60_300),
+            (60_000, 5, 100_000),
+            (60_300, 1, 100_000),
+            (99_857, 1, 100_000),
+            (99_858, 1, nil),
+            (100_000, 1, nil),
+            (100_001, 1, nil),
+        ]
+        for row in rows {
+            do {
+                let psbt = try service.buildTransaction(
+                    wallet: wallet,
+                    address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+                    amount: row.amount,
+                    feeRate: row.feeRate,
+                    network: .signet
+                )
+                let inputs = try psbt.extractTx().input()
+                XCTAssertEqual(inputs.count, 1, "\(row)")
+                XCTAssertEqual(
+                    inputs.first?.previousOutput.txid.description,
+                    row.coin.flatMap { coins[$0] },
+                    "\(row)"
+                )
+                XCTAssertEqual(try psbt.extractTx().output().first?.value.toSat(), row.amount)
+            } catch {
+                XCTAssertNil(row.coin, "\(row)")
+                XCTAssertEqual(
+                    error as? ShrincsnetServiceError,
+                    .noCoinCovers(amount: row.amount),
+                    "\(row)"
+                )
+            }
+        }
+        // Building spends nothing.
+        XCTAssertEqual(service.balance().total.toSat(), 210_300)
+    }
+
+    func testFullScanWalksTheAddressesInOrderAndStopsAfterThreeUnpaid() async throws {
+        let seed = Data((0..<32).map { UInt8($0) })
+        let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
+        let addresses = (0..<9).map { _ in signer.newAddress() }
+        // How many addresses the wallet kept before, the addresses that have been paid, and
+        // then: the addresses asked about, the address shown next, and how many are kept.
+        let rows: [(kept: Int, paid: [Int], asked: [Int], next: Int, keeps: Int)] = [
+            (0, [], [0, 1, 2], 0, 1),
+            (0, [0, 1, 3, 7], [0, 1, 2, 3, 4, 5, 6], 4, 5),
+            (0, [2], [0, 1, 2, 3, 4, 5], 3, 4),
+            (0, [0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5, 6, 7, 8], 6, 7),
+            (6, [], [0, 1, 2, 3, 4, 5], 0, 6),
+            (2, [4], [0, 1, 2], 0, 2),
+            (5, [4], [0, 1, 2, 3, 4, 5, 6, 7], 5, 6),
+        ]
+
+        for row in rows {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(row.kept, forKey: ShrincsnetWalletService.addressCountKey)
+            var listed: [String: [ShrincsnetTransaction]] = [:]
+            var hexes: [String: String] = [:]
+            for index in row.paid {
+                var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: UInt8(index), count: 32)
+                raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+                raw += withUnsafeBytes(of: UInt64(10_000 + index).littleEndian) { Data($0) }
+                raw += Data([34]) + addresses[index].scriptPubkey + Data([0, 0, 0, 0])
+                let txid = try Transaction(transactionBytes: raw).computeTxid().description
+                hexes[txid] = Array(raw).hexString
+                listed[addresses[index].address] = [
+                    ShrincsnetTransaction(
+                        txid: txid,
+                        vin: [
+                            .init(
+                                txid: Array(repeating: UInt8(index), count: 32).hexString,
+                                vout: 0,
+                                prevout: nil
+                            )
+                        ],
+                        vout: [
+                            .init(
+                                scriptPubkey: Array(addresses[index].scriptPubkey).hexString,
+                                value: UInt64(10_000 + index)
+                            )
+                        ],
+                        fee: 165,
+                        weight: 657,
+                        status: .init(
+                            confirmed: true,
+                            blockHeight: 1_232,
+                            blockHash: String(repeating: "ab", count: 32),
+                            blockTime: 1_796_939_798
+                        )
+                    )
+                ]
+            }
+            var asked: [String] = []
+            let wallet = try ShrincsnetWalletService(
+                seed: seed,
+                shrincsnetClient: ShrincsnetClient(
+                    requestCoins: { _, _ in "" },
+                    transactionHex: { hexes[$0] },
+                    addressTransactions: {
+                        asked.append($0)
+                        return listed[$0] ?? []
+                    },
+                    isTripwireTripped: { false },
+                    broadcast: { _, txid in .accepted(txid: txid) },
+                    transactionURL: { _ in nil }
+                ),
+                defaults: defaults
+            )
+
+            var inspected: [(index: UInt32, script: Data)] = []
+            try await wallet.fullScan { index, script in inspected.append((index, script.toBytes()))
+            }
+
+            XCTAssertEqual(asked, row.asked.map { addresses[$0].address }, "\(row)")
+            XCTAssertEqual(inspected.map(\.index), row.asked.map { UInt32($0) }, "\(row)")
+            XCTAssertEqual(
+                inspected.map(\.script),
+                row.asked.map { addresses[$0].scriptPubkey },
+                "\(row)"
+            )
+            let found = row.paid.filter { row.asked.contains($0) }
+            XCTAssertEqual(
+                wallet.balance().total.toSat(),
+                found.reduce(0) { $0 + UInt64(10_000 + $1) },
+                "\(row)"
+            )
+            XCTAssertEqual(
+                wallet.listUnspent().map(\.derivationIndex).sorted(),
+                found.map { UInt32($0) },
+                "\(row)"
+            )
+            XCTAssertEqual(wallet.nextUnusedAddress(), addresses[row.next], "\(row)")
+            XCTAssertEqual(
+                defaults.integer(forKey: ShrincsnetWalletService.addressCountKey),
+                row.keeps,
+                "\(row)"
+            )
+        }
+    }
+
+    func testTheExplorerIsAskedAboutOneAddressAtATime() async throws {
+        let seed = Data((0..<32).map { UInt8($0) })
+        let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
+        let addresses = (0..<6).map { _ in signer.newAddress() }
+        // Which way the wallet asks, how many addresses it kept before, and the addresses
+        // asked about. Nothing has been paid.
+        let rows: [(fullScan: Bool, kept: Int, asked: [Int])] = [
+            (false, 0, []),
+            (false, 1, [0]),
+            (false, 4, [0, 1, 2, 3]),
+            (false, 6, [0, 1, 2, 3, 4, 5]),
+            (true, 0, [0, 1, 2]),
+            (true, 4, [0, 1, 2, 3]),
+        ]
+
+        for row in rows {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(row.kept, forKey: ShrincsnetWalletService.addressCountKey)
+            let lock = NSLock()
+            var asked: [String] = []
+            var waiting = 0
+            var mostWaiting = 0
+            let wallet = try ShrincsnetWalletService(
+                seed: seed,
+                shrincsnetClient: ShrincsnetClient(
+                    requestCoins: { _, _ in "" },
+                    transactionHex: { _ in nil },
+                    addressTransactions: { address in
+                        lock.withLock {
+                            asked.append(address)
+                            waiting += 1
+                            mostWaiting = max(mostWaiting, waiting)
+                        }
+                        // Long enough for a second question to arrive, if one is on its way.
+                        try await Task.sleep(nanoseconds: 20_000_000)
+                        lock.withLock { waiting -= 1 }
+                        return []
+                    },
+                    isTripwireTripped: { false },
+                    broadcast: { _, txid in .accepted(txid: txid) },
+                    transactionURL: { _ in nil }
+                ),
+                defaults: defaults
+            )
+
+            if row.fullScan {
+                try await wallet.fullScan()
+            } else {
+                try await wallet.sync()
+            }
+
+            XCTAssertEqual(asked, row.asked.map { addresses[$0].address }, "\(row)")
+            XCTAssertEqual(mostWaiting, row.asked.isEmpty ? 0 : 1, "\(row)")
+        }
+    }
+
+    func testTheExplorersAccountOfATransactionIsRead() throws {
+        // What shrincsnet's explorer answered for an address on 2026-12-10, with the witness
+        // items and the long words of each script cut short. Then a coinbase that is not in a
+        // block, in Esplora's shape.
+        let answer = #"""
+            [{"txid":"f5d4ea4bebec3ffd9ba0201dfac7d4d338f96e0bba32567db98bd5c0f32909a4","version":2,
+            "locktime":1231,"size":246,"weight":657,"fee":165,"vin":[{"is_coinbase":false,
+            "prevout":{"value":5000000000,
+            "scriptpubkey":"00140e94af3271e954b314b1909eba9151ccfbd4b182",
+            "scriptpubkey_address":"tb1qp6227vn3a92tx993jz0t4y23enaafvvz2q0xnl",
+            "scriptpubkey_asm":"OP_0 OP_PUSHBYTES_20 0e94af3271e954b3",
+            "scriptpubkey_type":"v0_p2wpkh"},"scriptsig":"","scriptsig_asm":"",
+            "sequence":4294967293,
+            "txid":"a7925be4113c1aa8ee564c3f48adec1324164f3a4b2b5c280171cb67b8dd515e","vout":0,
+            "witness":["30440220","0384918a"],"inner_redeemscript_asm":"",
+            "inner_witnessscript_asm":""}],"vout":[{"value":100000,
+            "scriptpubkey":"522013b52f845aa5f2f61a717d0983d1dbcb4733bd0e4d0941b5ea8fed2dda3f7ece",
+            "scriptpubkey_address":"tb1zzw6jlpz65he0vxn305yc85wmedrn80gwf5y5rd023lkjmk3l0m8q3vptuv",
+            "scriptpubkey_asm":"OP_PUSHNUM_2 OP_PUSHBYTES_32 13b52f845aa5f2f6",
+            "scriptpubkey_type":"v2_p2mr"},{"value":4999899835,
+            "scriptpubkey":"51206d030edcc13f0c1f701d1f1dd1b81b6bb4d119a4641413d3bea6066557327b9b",
+            "scriptpubkey_address":"tb1pd5psahxp8uxp7uqaruwarwqmdw6dzxdyvs2p85a75crx24ej0wdsrlj5d6",
+            "scriptpubkey_asm":"OP_PUSHNUM_1 OP_PUSHBYTES_32 6d030edcc13f0c1f",
+            "scriptpubkey_type":"v1_p2tr"}],"status":{"confirmed":true,"block_height":1232,
+            "block_hash":"0000032932c2a3e6aeb06cc564e8781acfd80b60d0d0386784cf49938a75cbb8",
+            "block_time":1796939798}},
+            {"txid":"f153bb8b88baf52f687b339661db15b1bb8bc7398ec9534c0997c0da94fea6ba","version":2,
+            "locktime":0,"size":364,"weight":739,"fee":925,"vin":[{"is_coinbase":false,
+            "prevout":{"value":100000,
+            "scriptpubkey":"522013b52f845aa5f2f61a717d0983d1dbcb4733bd0e4d0941b5ea8fed2dda3f7ece",
+            "scriptpubkey_address":"tb1zzw6jlpz65he0vxn305yc85wmedrn80gwf5y5rd023lkjmk3l0m8q3vptuv",
+            "scriptpubkey_asm":"OP_PUSHNUM_2 OP_PUSHBYTES_32 13b52f845aa5f2f6",
+            "scriptpubkey_type":"v2_p2mr"},"scriptsig":"","scriptsig_asm":"","sequence":4294967293,
+            "txid":"f5d4ea4bebec3ffd9ba0201dfac7d4d338f96e0bba32567db98bd5c0f32909a4","vout":0,
+            "witness":["0008e5f4","4201ead6","c53166ec"],"inner_redeemscript_asm":"",
+            "inner_witnessscript_asm":"OP_PUSHBYTES_66 01ead649 OP_CHECKSIG"}],
+            "vout":[{"value":60000,"scriptpubkey":"0014d1a727ee95f07261a650d459a50f97cebf00a456",
+            "scriptpubkey_address":"tb1q6xnj0m547pexrfjs63v62ruhe6lspfzkvgtz2h",
+            "scriptpubkey_asm":"OP_0 OP_PUSHBYTES_20 d1a727ee95f07261",
+            "scriptpubkey_type":"v0_p2wpkh"},{"value":39075,
+            "scriptpubkey":"52203b955eb05e0783abb0228dd5b6cc8af600bda6be8c5c16b0965639d334c71eda",
+            "scriptpubkey_address":"tb1z8w24avz7q7p6hvpz3h2mdny27cqtmf4733wpdvyk2cuaxdx8rmdq7nymm6",
+            "scriptpubkey_asm":"OP_PUSHNUM_2 OP_PUSHBYTES_32 3b955eb05e0783ab",
+            "scriptpubkey_type":"v2_p2mr"}],"status":{"confirmed":true,"block_height":1232,
+            "block_hash":"0000032932c2a3e6aeb06cc564e8781acfd80b60d0d0386784cf49938a75cbb8",
+            "block_time":1796939798}},
+            {"txid":"0101010101010101010101010101010101010101010101010101010101010101","version":2,
+            "locktime":0,"size":150,"weight":600,"fee":0,"vin":[{"is_coinbase":true,"prevout":null,
+            "scriptsig":"02d004","scriptsig_asm":"OP_PUSHBYTES_2 d004","sequence":4294967295,
+            "txid":"0000000000000000000000000000000000000000000000000000000000000000",
+            "vout":4294967295,"witness":["00"]}],"vout":[{"value":5000000000,
+            "scriptpubkey":"51206d030edcc13f0c1f701d1f1dd1b81b6bb4d119a4641413d3bea6066557327b9b",
+            "scriptpubkey_type":"v1_p2tr"}],"status":{"confirmed":false}}]
+            """#
+
+        let transactions = try JSONDecoder().decode(
+            [ShrincsnetTransaction].self,
+            from: Data(answer.utf8)
+        )
+
+        let block = ShrincsnetTransaction.Status(
+            confirmed: true,
+            blockHeight: 1_232,
+            blockHash: "0000032932c2a3e6aeb06cc564e8781acfd80b60d0d0386784cf49938a75cbb8",
+            blockTime: 1_796_939_798
+        )
+        let address = "522013b52f845aa5f2f61a717d0983d1dbcb4733bd0e4d0941b5ea8fed2dda3f7ece"
+        let reward = "51206d030edcc13f0c1f701d1f1dd1b81b6bb4d119a4641413d3bea6066557327b9b"
+        XCTAssertEqual(
+            transactions,
+            [
+                ShrincsnetTransaction(
+                    txid: "f5d4ea4bebec3ffd9ba0201dfac7d4d338f96e0bba32567db98bd5c0f32909a4",
+                    vin: [
+                        .init(
+                            txid:
+                                "a7925be4113c1aa8ee564c3f48adec1324164f3a4b2b5c280171cb67b8dd515e",
+                            vout: 0,
+                            prevout: .init(
+                                scriptPubkey: "00140e94af3271e954b314b1909eba9151ccfbd4b182",
+                                value: 5_000_000_000
+                            )
+                        )
+                    ],
+                    vout: [
+                        .init(scriptPubkey: address, value: 100_000),
+                        .init(scriptPubkey: reward, value: 4_999_899_835),
+                    ],
+                    fee: 165,
+                    weight: 657,
+                    status: block
+                ),
+                ShrincsnetTransaction(
+                    txid: "f153bb8b88baf52f687b339661db15b1bb8bc7398ec9534c0997c0da94fea6ba",
+                    vin: [
+                        .init(
+                            txid:
+                                "f5d4ea4bebec3ffd9ba0201dfac7d4d338f96e0bba32567db98bd5c0f32909a4",
+                            vout: 0,
+                            prevout: .init(scriptPubkey: address, value: 100_000)
+                        )
+                    ],
+                    vout: [
+                        .init(
+                            scriptPubkey: "0014d1a727ee95f07261a650d459a50f97cebf00a456",
+                            value: 60_000
+                        ),
+                        .init(
+                            scriptPubkey:
+                                "52203b955eb05e0783abb0228dd5b6cc8af600bda6be8c5c16b0965639d334c71eda",
+                            value: 39_075
+                        ),
+                    ],
+                    fee: 925,
+                    weight: 739,
+                    status: block
+                ),
+                ShrincsnetTransaction(
+                    txid: String(repeating: "01", count: 32),
+                    vin: [
+                        .init(
+                            txid: String(repeating: "00", count: 32),
+                            vout: 4_294_967_295,
+                            prevout: nil
+                        )
+                    ],
+                    vout: [.init(scriptPubkey: reward, value: 5_000_000_000)],
+                    fee: 0,
+                    weight: 600,
+                    status: .init(
+                        confirmed: false,
+                        blockHeight: nil,
+                        blockHash: nil,
+                        blockTime: nil
+                    )
+                ),
+            ]
+        )
+    }
+
+    @MainActor
+    func testChoosingP2MRAtOnboardingChoosesShrincsnet() {
+        // P2MR coins only exist on shrincsnet, whatever was chosen before.
+        let rows: [(network: Network, clientType: BlockchainClientType)] = [
+            (.bitcoin, .esplora),
+            (.testnet, .esplora),
+            (.testnet4, .esplora),
+            (.regtest, .esplora),
+            (.signet, .esplora),
+            (.signet, .kyoto),
+        ]
+
+        for row in rows {
+            let viewModel = OnboardingViewModel(bdkClient: .mock)
+            viewModel.selectedNetwork = row.network
+            viewModel.selectedClientType = row.clientType
+            XCTAssertNotEqual(viewModel.selectedURL, "https://mempool.shrincsnet.com/api")
+
+            viewModel.selectedAddressType = .p2mr
+
+            XCTAssertEqual(viewModel.selectedNetwork, .signet, "\(row)")
+            XCTAssertEqual(viewModel.selectedClientType, .esplora, "\(row)")
+            XCTAssertEqual(viewModel.selectedURL, "https://mempool.shrincsnet.com/api", "\(row)")
+            XCTAssertTrue(viewModel.availableURLs.contains(viewModel.selectedURL), "\(row)")
+        }
+
+        // The other address types choose no server.
+        for addressType in [AddressType.bip84, .bip86] {
+            let viewModel = OnboardingViewModel(bdkClient: .mock)
+            viewModel.selectedNetwork = .bitcoin
+            let server = viewModel.selectedURL
+
+            viewModel.selectedAddressType = addressType
+
+            XCTAssertEqual(viewModel.selectedNetwork, .bitcoin)
+            XCTAssertEqual(viewModel.selectedURL, server)
+        }
+    }
+
+    func testP2MRIsAnAddressTypeOnShrincsnetAlone() {
+        XCTAssertEqual(AddressType(stringValue: "p2mr"), .p2mr)
+        XCTAssertEqual(AddressType(rawValue: "p2mr"), .p2mr)
+        XCTAssertEqual(AddressType.p2mr.description, "p2mr")
+        XCTAssertEqual(AddressType.p2mr.displayName, "P2MR (Post-Quantum)")
+        XCTAssertEqual(AddressType.allCases, [.bip86, .bip84, .p2mr])
+
+        let shrincsnet = "https://mempool.shrincsnet.com/api"
+        XCTAssertEqual(Constants.Networks.Signet.Shrincsnet.esploraServers, [shrincsnet])
+        XCTAssertEqual(
+            Constants.Networks.Signet.Shrincsnet.explorer,
+            "https://mempool.shrincsnet.com"
+        )
+        XCTAssertEqual(
+            Constants.Networks.Signet.allEsploraServers.filter { $0 == shrincsnet },
+            [shrincsnet]
+        )
+        XCTAssertEqual(
+            Constants.Config.SignetNetwork.shrincsnet.defaultFaucet,
+            URL(string: "https://faucet.shrincsnet.com")
+        )
+
+        // Each Signet server, and the Signet it is taken for.
+        let regular = Constants.Networks.Signet.Regular.esploraServers
+        let mutiny = Constants.Networks.Signet.Mutiny.esploraServers
+        XCTAssertFalse(regular.isEmpty)
+        XCTAssertFalse(mutiny.isEmpty)
+        for server in Constants.Networks.Signet.allEsploraServers + ["https://example.com/api"] {
+            let expected: Constants.Config.SignetNetwork =
+                server == shrincsnet ? .shrincsnet : mutiny.contains(server) ? .custom : .regular
+            XCTAssertEqual(
+                Constants.Config.SignetNetwork.from(esploraURL: server),
+                expected,
+                server
+            )
+        }
+    }
+}

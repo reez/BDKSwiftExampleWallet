@@ -108,9 +108,29 @@ struct Constants {
                 }
             }
 
+            /// A prototype signet for post-quantum spends. Its explorer speaks Esplora.
+            struct Shrincsnet {
+                static let explorer = "https://mempool.shrincsnet.com"
+                static let esploraServers = [
+                    "\(explorer)/api"
+                ]
+
+                enum Faucet: String, CaseIterable {
+                    case shrincsnet = "https://faucet.shrincsnet.com"
+
+                    var url: URL? { URL(string: self.rawValue) }
+
+                    var displayName: String {
+                        switch self {
+                        case .shrincsnet: return "shrincsnet Faucet"
+                        }
+                    }
+                }
+            }
+
             // Convenience computed properties for backward compatibility
             static var allEsploraServers: [String] {
-                Mutiny.esploraServers + Regular.esploraServers
+                Mutiny.esploraServers + Regular.esploraServers + Shrincsnet.esploraServers
             }
         }
     }
@@ -140,6 +160,7 @@ struct Constants {
         enum SignetNetwork {
             case regular
             case custom
+            case shrincsnet
 
             var defaultFaucet: URL? {
                 switch self {
@@ -147,10 +168,15 @@ struct Constants {
                     return Networks.Signet.Regular.Faucet.bublina.url
                 case .custom:
                     return Networks.Signet.Mutiny.Faucet.mutiny.url
+                case .shrincsnet:
+                    return Networks.Signet.Shrincsnet.Faucet.shrincsnet.url
                 }
             }
 
             static func from(esploraURL: String) -> SignetNetwork {
+                if Networks.Signet.Shrincsnet.esploraServers.contains(esploraURL) {
+                    return .shrincsnet
+                }
                 return Networks.Signet.Mutiny.esploraServers.contains(esploraURL)
                     ? .custom : .regular
             }

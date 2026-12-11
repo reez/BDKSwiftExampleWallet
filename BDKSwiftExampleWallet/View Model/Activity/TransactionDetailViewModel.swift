@@ -33,6 +33,9 @@ class TransactionDetailViewModel {
         case .signet:
             if savedEsploraURL == Constants.Networks.Signet.Regular.esploraServers.first {
                 self.esploraURL = "https://mempool.space/signet"
+            } else if Constants.Networks.Signet.Shrincsnet.esploraServers.contains(savedEsploraURL)
+            {
+                self.esploraURL = Constants.Networks.Signet.Shrincsnet.explorer
             } else {
                 self.esploraURL = "https://mutinynet.com"
             }

@@ -105,6 +105,9 @@ final class BDKService {
     private(set) var network: Network
     private var blockchainURL: String
     internal private(set) var wallet: Wallet?
+    /// The wallet of P2MR coins, when that is the address type. BDK's `wallet` is still there
+    /// to build its spends, and holds none of its coins.
+    private var shrincsnetWallet: ShrincsnetWalletService?
     private var kyotoPendingTxs: [Wtxid: Txid] = [:]
     private let kyotoPendingTxQueue = DispatchQueue(label: "bdk.service.kyoto.pending")
 
@@ -196,7 +199,9 @@ final class BDKService {
     ) -> (descriptor: Descriptor, changeDescriptor: Descriptor) {
         let networkKind = network.kind
         switch addressType {
-        case .bip86:
+        // BDK has no descriptor for P2MR. The wallet it is given is the Taproot one of the same
+        // words: it builds the P2MR wallet's spends, and is never paid.
+        case .bip86, .p2mr:
             let descriptor = Descriptor.newBip86(
                 secretKey: secretKey,
                 keychainKind: .external,
@@ -259,10 +264,15 @@ final class BDKService {
                 networkKind: networkKind
             )
             return (descriptor, changeDescriptor)
+        case .p2mr:
+            throw ShrincsnetServiceError.needsRecoveryWords
         }
     }
 
     func getAddress() throws -> String {
+        if let shrincsnetWallet {
+            return shrincsnetWallet.nextUnusedAddress().address
+        }
         guard let wallet = self.wallet else {
             throw WalletError.walletNotFound
         }
@@ -275,12 +285,18 @@ final class BDKService {
     }
 
     func getBalance() throws -> Balance {
+        if let shrincsnetWallet {
+            return shrincsnetWallet.balance()
+        }
         guard let wallet = self.wallet else { throw WalletError.walletNotFound }
         let balance = wallet.balance()
         return balance
     }
 
     func transactions() throws -> [CanonicalTx] {
+        if let shrincsnetWallet {
+            return shrincsnetWallet.transactions()
+        }
         guard let wallet = self.wallet else {
             throw WalletError.walletNotFound
         }
@@ -292,6 +308,9 @@ final class BDKService {
     }
 
     func listUnspent() throws -> [LocalOutput] {
+        if let shrincsnetWallet {
+            return shrincsnetWallet.listUnspent()
+        }
         guard let wallet = self.wallet else {
             throw WalletError.walletNotFound
         }
@@ -335,6 +354,11 @@ final class BDKService {
             password: nil
         )
         let currentAddressType = getCurrentAddressType()
+        if currentAddressType == .p2mr {
+            guard self.clientType == .esplora,
+                Constants.Networks.Signet.Shrincsnet.esploraServers.contains(baseUrl)
+            else { throw ShrincsnetServiceError.wrongServer }
+        }
         let descriptors = createDescriptors(
             for: currentAddressType,
             secretKey: secretKey,
@@ -362,9 +386,14 @@ final class BDKService {
             lookahead: walletLookahead
         )
         self.wallet = wallet
+        self.shrincsnetWallet =
+            currentAddressType == .p2mr ? try makeShrincsnetWallet(mnemonic: mnemonic) : nil
     }
 
     func createWallet(descriptor: String?) throws {
+        guard getCurrentAddressType() != .p2mr else {
+            throw ShrincsnetServiceError.needsRecoveryWords
+        }
         self.persister = try Persister.createConnection()
         guard let persister = persister else {
             throw WalletError.dbNotFound
@@ -424,6 +453,9 @@ final class BDKService {
     }
 
     func createWallet(xpub: String?) throws {
+        guard getCurrentAddressType() != .p2mr else {
+            throw ShrincsnetServiceError.needsRecoveryWords
+        }
         self.persister = try Persister.createConnection()
         guard let persister = persister else {
             throw WalletError.dbNotFound
@@ -536,6 +568,21 @@ final class BDKService {
             networkKind: self.network.kind
         )
         try self.loadWallet(descriptor: descriptor, changeDescriptor: changeDescriptor)
+        if getCurrentAddressType() != .p2mr {
+            self.shrincsnetWallet = nil
+        } else if self.shrincsnetWallet == nil {
+            // Made once for each start of the app: what it knows of its coins is in memory.
+            self.shrincsnetWallet = try makeShrincsnetWallet(
+                mnemonic: Mnemonic.fromString(mnemonic: backupInfo.mnemonic)
+            )
+        }
+    }
+
+    /// The P2MR wallet of the recovery words. Its signer's keys all follow from them.
+    private func makeShrincsnetWallet(mnemonic: Mnemonic) throws -> ShrincsnetWalletService {
+        try ShrincsnetWalletService(
+            seed: ShrincsnetWalletService.seed(mnemonic: mnemonic, networkKind: network.kind)
+        )
     }
 
     func deleteWallet() throws {
@@ -550,6 +597,7 @@ final class BDKService {
 
         needsFullScan = true
         clearKyotoTrackedTransactions()
+        shrincsnetWallet = nil
     }
 
     func getBackupInfo() throws -> BackupInfo {
@@ -558,7 +606,10 @@ final class BDKService {
     }
 
     func send(psbt: Psbt) async throws -> Txid {
-        try await signAndBroadcast(psbt: psbt)
+        if let shrincsnetWallet {
+            return try await shrincsnetWallet.send(psbt: psbt)
+        }
+        return try await signAndBroadcast(psbt: psbt)
     }
 
     func sweepWif(wif: String, feeRate: UInt64) async throws -> [Txid] {
@@ -653,6 +704,15 @@ final class BDKService {
         -> Psbt
     {
         guard let wallet = self.wallet else { throw WalletError.walletNotFound }
+        if let shrincsnetWallet {
+            return try shrincsnetWallet.buildTransaction(
+                wallet: wallet,
+                address: address,
+                amount: amount,
+                feeRate: feeRate,
+                network: self.network
+            )
+        }
         let script = try Address(address: address, network: self.network)
             .scriptPubkey()
         let txBuilder = try TxBuilder()
@@ -723,6 +783,13 @@ final class BDKService {
     }
 
     func syncWithInspector(inspector: SyncScriptInspector) async throws {
+        if let shrincsnetWallet {
+            try await shrincsnetWallet.sync { script, total in
+                inspector.inspect(script: script, total: total)
+            }
+            NotificationCenter.default.post(name: .walletDidUpdate, object: nil)
+            return
+        }
         guard let wallet = self.wallet else { throw WalletError.walletNotFound }
         let syncRequest = try wallet.startSyncWithRevealedSpks()
             .inspectSpks(inspector: inspector)
@@ -740,6 +807,13 @@ final class BDKService {
     }
 
     func fullScanWithInspector(inspector: FullScanScriptInspector) async throws {
+        if let shrincsnetWallet {
+            try await shrincsnetWallet.fullScan { index, script in
+                inspector.inspect(keychain: .external, index: index, script: script)
+            }
+            NotificationCenter.default.post(name: .walletDidUpdate, object: nil)
+            return
+        }
         guard let wallet = self.wallet else { throw WalletError.walletNotFound }
         guard self.blockchainClient.supportsFullScan() else {
             throw WalletError.fullScanUnsupported
@@ -763,6 +837,9 @@ final class BDKService {
     }
 
     func calculateFee(tx: Transaction) throws -> Amount {
+        if let shrincsnetWallet {
+            return try shrincsnetWallet.calculateFee(tx: tx)
+        }
         guard let wallet = self.wallet else {
             throw WalletError.walletNotFound
         }
@@ -771,6 +848,9 @@ final class BDKService {
     }
 
     func calculateFeeRate(tx: Transaction) throws -> UInt64 {
+        if let shrincsnetWallet {
+            return try shrincsnetWallet.calculateFeeRate(tx: tx)
+        }
         guard let wallet = self.wallet else {
             throw WalletError.walletNotFound
         }
@@ -779,6 +859,9 @@ final class BDKService {
     }
 
     func sentAndReceived(tx: Transaction) throws -> SentAndReceivedValues {
+        if let shrincsnetWallet {
+            return shrincsnetWallet.sentAndReceived(tx: tx)
+        }
         guard let wallet = self.wallet else {
             throw WalletError.walletNotFound
         }
@@ -787,6 +870,9 @@ final class BDKService {
     }
 
     func txDetails(txid: Txid) throws -> TxDetails? {
+        if let shrincsnetWallet {
+            return shrincsnetWallet.txDetails(txid: txid)
+        }
         guard let wallet = self.wallet else {
             throw WalletError.walletNotFound
         }

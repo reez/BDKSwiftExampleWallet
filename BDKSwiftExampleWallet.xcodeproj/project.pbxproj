@@ -101,6 +101,23 @@
 		AF77B2022F4B2C9E00000002 /* CodeScanner in Frameworks */ = {isa = PBXBuildFile; productRef = AF77B2152F4B2C9E00000002 /* CodeScanner */; };
 		AF77B2032F4B2C9E00000003 /* BitcoinUI in Frameworks */ = {isa = PBXBuildFile; productRef = AF77B2162F4B2C9E00000003 /* BitcoinUI */; };
 		AF77B2042F4B2C9E00000001 /* BitcoinDevKit in Frameworks */ = {isa = PBXBuildFile; productRef = AF77B2142F4B2C9E00000001 /* BitcoinDevKit */; };
+		AF99D4202F8A5E1000000002 /* ShrincsnetBroadcast.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000001 /* ShrincsnetBroadcast.swift */; };
+		AF99D4202F8A5E1000000004 /* ShrincsnetCoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000003 /* ShrincsnetCoin.swift */; };
+		AF99D4202F8A5E1000000025 /* ShrincsnetLeaf.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000024 /* ShrincsnetLeaf.swift */; };
+		AF99D4202F8A5E1000000021 /* ShrincsnetTransaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000020 /* ShrincsnetTransaction.swift */; };
+		AF99D4202F8A5E1000000006 /* ShrincsnetStep.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000005 /* ShrincsnetStep.swift */; };
+		AF99D4202F8A5E1000000008 /* ShrincsnetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000007 /* ShrincsnetService.swift */; };
+		AF99D4202F8A5E100000000A /* ShrincsnetServiceError.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000009 /* ShrincsnetServiceError.swift */; };
+		AF99D4202F8A5E100000000C /* ShrincsnetFaucetWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E100000000B /* ShrincsnetFaucetWork.swift */; };
+		AF99D4202F8A5E100000000E /* ShrincsnetSpender.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E100000000D /* ShrincsnetSpender.swift */; };
+		AF99D4202F8A5E1000000029 /* ShrincsnetWalletService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000028 /* ShrincsnetWalletService.swift */; };
+		AF99D4202F8A5E1000000027 /* ShrincsnetPsbt.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000026 /* ShrincsnetPsbt.swift */; };
+		AF99D4202F8A5E1000000010 /* ShrincsnetViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E100000000F /* ShrincsnetViewModel.swift */; };
+		AF99D4202F8A5E1000000012 /* ShrincsnetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000011 /* ShrincsnetView.swift */; };
+		AF99D4202F8A5E1000000014 /* ShrincsnetStepView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000013 /* ShrincsnetStepView.swift */; };
+		AF99D4202F8A5E1000000016 /* BDKSwiftExampleWalletShrincsnetServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E1000000015 /* BDKSwiftExampleWalletShrincsnetServiceTests.swift */; };
+		AF99D4202F8A5E100000002B /* BDKSwiftExampleWalletShrincsnetWalletServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF99D4102F8A5E100000002A /* BDKSwiftExampleWalletShrincsnetWalletServiceTests.swift */; };
+		AF99D4322F8A5E1000000019 /* ShrincsnetSigning in Frameworks */ = {isa = PBXBuildFile; productRef = AF99D4312F8A5E1000000018 /* ShrincsnetSigning */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -208,6 +225,22 @@
 		AEE6C74E2ABCBA4600442ADD /* WalletSyncState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletSyncState.swift; sourceTree = "<group>"; };
 		AEEA0E3F2DEF80B600C83255 /* Outpoint+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Outpoint+Extensions.swift"; sourceTree = "<group>"; };
 		AEEC65522E8EC25F003B55E8 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000001 /* ShrincsnetBroadcast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetBroadcast.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000003 /* ShrincsnetCoin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetCoin.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000024 /* ShrincsnetLeaf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetLeaf.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000020 /* ShrincsnetTransaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetTransaction.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000005 /* ShrincsnetStep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetStep.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000007 /* ShrincsnetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetService.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000009 /* ShrincsnetServiceError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetServiceError.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E100000000B /* ShrincsnetFaucetWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetFaucetWork.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E100000000D /* ShrincsnetSpender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetSpender.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000028 /* ShrincsnetWalletService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetWalletService.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000026 /* ShrincsnetPsbt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetPsbt.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E100000000F /* ShrincsnetViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetViewModel.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000011 /* ShrincsnetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetView.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000013 /* ShrincsnetStepView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShrincsnetStepView.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E1000000015 /* BDKSwiftExampleWalletShrincsnetServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BDKSwiftExampleWalletShrincsnetServiceTests.swift; sourceTree = "<group>"; };
+		AF99D4102F8A5E100000002A /* BDKSwiftExampleWalletShrincsnetWalletServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BDKSwiftExampleWalletShrincsnetWalletServiceTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -216,6 +249,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AF77B2042F4B2C9E00000001 /* BitcoinDevKit in Frameworks */,
+				AF99D4322F8A5E1000000019 /* ShrincsnetSigning in Frameworks */,
 				AF77B2022F4B2C9E00000002 /* CodeScanner in Frameworks */,
 				AF77B2032F4B2C9E00000003 /* BitcoinUI in Frameworks */,
 				AF77B2012F4B2C9E00000004 /* KeychainAccess in Frameworks */,
@@ -269,6 +303,7 @@
 				AE2381BB2C61256E00F6B00C /* Receive */,
 				AE2381BC2C61257900F6B00C /* Send */,
 				AE2381BD2C61258000F6B00C /* Settings */,
+				AF99D4422F8A5E100000001C /* Shrincsnet */,
 			);
 			path = "View Model";
 			sourceTree = "<group>";
@@ -301,6 +336,7 @@
 				AE2381B82C61254B00F6B00C /* Send */,
 				AE2381B72C61254200F6B00C /* Settings */,
 				77AD9F072DBB0DBE00182E65 /* Home */,
+				AF99D4412F8A5E100000001B /* Shrincsnet */,
 			);
 			path = View;
 			sourceTree = "<group>";
@@ -494,6 +530,11 @@
 				AE7F670B2A7451D700CED561 /* CurrencyCode.swift */,
 				AEB905C22A7EEBF000CD0337 /* BackupInfo.swift */,
 				AEE6C74E2ABCBA4600442ADD /* WalletSyncState.swift */,
+				AF99D4102F8A5E1000000001 /* ShrincsnetBroadcast.swift */,
+				AF99D4102F8A5E1000000003 /* ShrincsnetCoin.swift */,
+				AF99D4102F8A5E1000000024 /* ShrincsnetLeaf.swift */,
+				AF99D4102F8A5E1000000020 /* ShrincsnetTransaction.swift */,
+				AF99D4102F8A5E1000000005 /* ShrincsnetStep.swift */,
 			);
 			path = Model;
 			sourceTree = "<group>";
@@ -523,6 +564,7 @@
 				AEB905C42A7EECAF00CD0337 /* Price Service */,
 				AE6715FB2A9ABF30005C193F /* Fee Service */,
 				AEB905C12A7EEB9200CD0337 /* Key Service */,
+				AF99D4402F8A5E100000001A /* Shrincsnet Service */,
 			);
 			path = Service;
 			sourceTree = "<group>";
@@ -534,6 +576,8 @@
 				AED062702A9BB1D6001DC6BD /* BDKSwiftExampleWalletFeeServiceTests.swift */,
 				AED062722A9BD698001DC6BD /* BDKSwiftExampleWalletKeyServiceTests.swift */,
 				AED062742A9BD7FA001DC6BD /* BDKSwiftExampleWalletBDKServiceTests.swift */,
+				AF99D4102F8A5E1000000015 /* BDKSwiftExampleWalletShrincsnetServiceTests.swift */,
+				AF99D4102F8A5E100000002A /* BDKSwiftExampleWalletShrincsnetWalletServiceTests.swift */,
 			);
 			path = Service;
 			sourceTree = "<group>";
@@ -580,6 +624,36 @@
 			path = "BDK+Extensions";
 			sourceTree = "<group>";
 		};
+		AF99D4402F8A5E100000001A /* Shrincsnet Service */ = {
+			isa = PBXGroup;
+			children = (
+				AF99D4102F8A5E1000000007 /* ShrincsnetService.swift */,
+				AF99D4102F8A5E1000000009 /* ShrincsnetServiceError.swift */,
+				AF99D4102F8A5E100000000B /* ShrincsnetFaucetWork.swift */,
+				AF99D4102F8A5E100000000D /* ShrincsnetSpender.swift */,
+				AF99D4102F8A5E1000000028 /* ShrincsnetWalletService.swift */,
+				AF99D4102F8A5E1000000026 /* ShrincsnetPsbt.swift */,
+			);
+			path = "Shrincsnet Service";
+			sourceTree = "<group>";
+		};
+		AF99D4412F8A5E100000001B /* Shrincsnet */ = {
+			isa = PBXGroup;
+			children = (
+				AF99D4102F8A5E1000000011 /* ShrincsnetView.swift */,
+				AF99D4102F8A5E1000000013 /* ShrincsnetStepView.swift */,
+			);
+			path = Shrincsnet;
+			sourceTree = "<group>";
+		};
+		AF99D4422F8A5E100000001C /* Shrincsnet */ = {
+			isa = PBXGroup;
+			children = (
+				AF99D4102F8A5E100000000F /* ShrincsnetViewModel.swift */,
+			);
+			path = Shrincsnet;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -601,6 +675,7 @@
 				AF77B2162F4B2C9E00000003 /* BitcoinUI */,
 				AF77B2152F4B2C9E00000002 /* CodeScanner */,
 				AF77B2142F4B2C9E00000001 /* BitcoinDevKit */,
+				AF99D4312F8A5E1000000018 /* ShrincsnetSigning */,
 			);
 			productName = BDKSwiftExampleWallet;
 			productReference = AE4984782A1BBBD6009951E2 /* BDKSwiftExampleWallet.app */;
@@ -659,6 +734,7 @@
 				AF77B2232F4B2C9E00000003 /* XCRemoteSwiftPackageReference "BitcoinUI" */,
 				AF77B2222F4B2C9E00000002 /* XCRemoteSwiftPackageReference "CodeScanner" */,
 				AF77B2212F4B2C9E00000001 /* XCRemoteSwiftPackageReference "bdk-swift" */,
+				AF99D4302F8A5E1000000017 /* XCLocalSwiftPackageReference "../bdk-shrincs-walkthrough/shrincsnet-signer/shrincsnet-signer-swift" */,
 			);
 			productRefGroup = AE4984792A1BBBD6009951E2 /* Products */;
 			projectDirPath = "";
@@ -771,6 +847,20 @@
 				AE3902A42A3B4CD900BEC318 /* HomeView.swift in Sources */,
 				AE7323992DF9BF9700D9BAE2 /* TxDetails+Extensions.swift in Sources */,
 				AE0C30FD2A804BC1008F1EAE /* ReceiveViewModel.swift in Sources */,
+				AF99D4202F8A5E1000000002 /* ShrincsnetBroadcast.swift in Sources */,
+				AF99D4202F8A5E1000000004 /* ShrincsnetCoin.swift in Sources */,
+				AF99D4202F8A5E1000000025 /* ShrincsnetLeaf.swift in Sources */,
+				AF99D4202F8A5E1000000021 /* ShrincsnetTransaction.swift in Sources */,
+				AF99D4202F8A5E1000000006 /* ShrincsnetStep.swift in Sources */,
+				AF99D4202F8A5E1000000008 /* ShrincsnetService.swift in Sources */,
+				AF99D4202F8A5E100000000A /* ShrincsnetServiceError.swift in Sources */,
+				AF99D4202F8A5E100000000C /* ShrincsnetFaucetWork.swift in Sources */,
+				AF99D4202F8A5E100000000E /* ShrincsnetSpender.swift in Sources */,
+				AF99D4202F8A5E1000000029 /* ShrincsnetWalletService.swift in Sources */,
+				AF99D4202F8A5E1000000027 /* ShrincsnetPsbt.swift in Sources */,
+				AF99D4202F8A5E1000000010 /* ShrincsnetViewModel.swift in Sources */,
+				AF99D4202F8A5E1000000012 /* ShrincsnetView.swift in Sources */,
+				AF99D4202F8A5E1000000014 /* ShrincsnetStepView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -789,6 +879,8 @@
 				AED4CC122A1D640800CE1831 /* BDKSwiftExampleWalletWalletViewModelTests.swift in Sources */,
 				AE18E93A2A9532CB0019D2A4 /* BDKSwiftExampleWalletBundle+Extensions.swift in Sources */,
 				AED062712A9BB1D6001DC6BD /* BDKSwiftExampleWalletFeeServiceTests.swift in Sources */,
+				AF99D4202F8A5E1000000016 /* BDKSwiftExampleWalletShrincsnetServiceTests.swift in Sources */,
+				AF99D4202F8A5E100000002B /* BDKSwiftExampleWalletShrincsnetWalletServiceTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1069,6 +1161,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		AF99D4302F8A5E1000000017 /* XCLocalSwiftPackageReference "../bdk-shrincs-walkthrough/shrincsnet-signer/shrincsnet-signer-swift" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../bdk-shrincs-walkthrough/shrincsnet-signer/shrincsnet-signer-swift";
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		AF77B2212F4B2C9E00000001 /* XCRemoteSwiftPackageReference "bdk-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -1124,6 +1223,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AF77B2242F4B2C9E00000004 /* XCRemoteSwiftPackageReference "KeychainAccess" */;
 			productName = KeychainAccess;
+		};
+		AF99D4312F8A5E1000000018 /* ShrincsnetSigning */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AF99D4302F8A5E1000000017 /* XCLocalSwiftPackageReference "../bdk-shrincs-walkthrough/shrincsnet-signer/shrincsnet-signer-swift" */;
+			productName = ShrincsnetSigning;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

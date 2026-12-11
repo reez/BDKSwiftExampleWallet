@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var isSeedPresented = false
     @State private var showingDeleteSeedConfirmation = false
     @State private var showingShowSeedConfirmation = false
+    @AppStorage(ShrincsnetLeaf.storageKey) private var shrincsnetLeaf: ShrincsnetLeaf = .p521
     var isSmallDevice: Bool {
         UIScreen.main.isPhoneSE
     }
@@ -68,6 +69,25 @@ struct SettingsView: View {
                     colorScheme == .light ? Color.gray.opacity(0.1) : Color.black.opacity(0.2)
                 )
 
+                if viewModel.addressType == .p2mr {
+                    Section(
+                        header: Text("Signing Key"),
+                        footer: Text(
+                            "Each coin is locked to both keys. A P-521 signature is 132 bytes. A SHRINCS signature is 5,777 bytes here, because the wallet keeps no count of them. If shrincsnet's Tripwire has tripped, the wallet signs with SHRINCS."
+                        )
+                    ) {
+                        Picker("Sign With", selection: $shrincsnetLeaf) {
+                            ForEach(ShrincsnetLeaf.allCases) { leaf in
+                                Text(leaf.displayName).tag(leaf)
+                            }
+                        }
+                        .tint(.primary)
+                    }
+                    .listRowBackground(
+                        colorScheme == .light ? Color.gray.opacity(0.1) : Color.black.opacity(0.2)
+                    )
+                }
+
                 if !isKyotoClient {
                     Section(header: Text("Wallet")) {
                         Button {
@@ -89,6 +109,15 @@ struct SettingsView: View {
                         colorScheme == .light ? Color.gray.opacity(0.1) : Color.black.opacity(0.2)
                     )
                 }
+
+                Section(header: Text("Experimental")) {
+                    NavigationLink("Post-Quantum Spend") {
+                        ShrincsnetView()
+                    }
+                }
+                .listRowBackground(
+                    colorScheme == .light ? Color.gray.opacity(0.1) : Color.black.opacity(0.2)
+                )
 
                 Section(header: Text("Danger Zone")) {
                     Button {

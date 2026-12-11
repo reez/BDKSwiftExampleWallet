@@ -56,6 +56,12 @@ class OnboardingViewModel: ObservableObject {
         didSet {
             guard !isInitializing else { return }
             bdkClient.updateAddressType(selectedAddressType)
+            // P2MR only exists on shrincsnet, a signet reached through its Esplora server.
+            if selectedAddressType == .p2mr {
+                if selectedNetwork != .signet { selectedNetwork = .signet }
+                if selectedClientType != .esplora { selectedClientType = .esplora }
+                selectedURL = Constants.Networks.Signet.Shrincsnet.esploraServers.first ?? ""
+            }
         }
     }
     @Published var selectedClientType: BlockchainClientType = .esplora {
