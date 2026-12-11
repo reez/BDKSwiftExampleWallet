@@ -1673,6 +1673,27 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAP2MRWalletOffersNoDescriptorBackup() {
+        // Whether a wallet of each address type is restored by its descriptors. A P2MR
+        // wallet's are the Taproot ones BDK builds its spends with, which are never paid.
+        let rows: [(addressType: AddressType, hasDescriptorBackup: Bool)] = [
+            (.bip86, true),
+            (.bip84, true),
+            (.p2mr, false),
+        ]
+        XCTAssertEqual(rows.map(\.addressType), AddressType.allCases)
+        for row in rows {
+            XCTAssertEqual(row.addressType.hasDescriptorBackup, row.hasDescriptorBackup, "\(row)")
+        }
+
+        // The recovery screen asks which kind of wallet it is showing.
+        let viewModel = WalletRecoveryViewModel(bdkClient: .mock)
+        XCTAssertNil(viewModel.addressType)
+        viewModel.getBackupInfo(network: .signet)
+        XCTAssertEqual(viewModel.addressType, .bip86)
+    }
+
     func testP2MRIsAnAddressTypeOnShrincsnetAlone() {
         XCTAssertEqual(AddressType(stringValue: "p2mr"), .p2mr)
         XCTAssertEqual(AddressType(rawValue: "p2mr"), .p2mr)

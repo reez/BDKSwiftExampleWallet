@@ -14,6 +14,8 @@ import SwiftUI
 class WalletRecoveryViewModel {
     let bdkClient: BDKClient
 
+    /// The address type of the wallet whose backup is shown, once it has been read.
+    var addressType: AddressType?
     var backupInfo: BackupInfo?
     var publicDescriptor: Descriptor?
     var publicChangeDescriptor: Descriptor?
@@ -39,6 +41,7 @@ class WalletRecoveryViewModel {
     }
 
     func getBackupInfo(network: Network) {
+        self.addressType = bdkClient.getAddressType()
         do {
             let backupInfo = try bdkClient.getBackupInfo()
 

@@ -29,6 +29,15 @@ enum AddressType: String, CaseIterable {
         }
     }
 
+    /// Whether the wallet's descriptors restore it. A P2MR wallet's are the Taproot ones that
+    /// BDK builds its spends with: they are never paid, and restoring them finds no coins.
+    var hasDescriptorBackup: Bool {
+        switch self {
+        case .bip86, .bip84: return true
+        case .p2mr: return false
+        }
+    }
+
     init?(stringValue: String) {
         switch stringValue {
         case "bip86": self = .bip86

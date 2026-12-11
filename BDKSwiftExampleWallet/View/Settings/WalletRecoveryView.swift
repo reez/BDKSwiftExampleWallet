@@ -24,6 +24,7 @@ struct WalletRecoveryView: View {
                     let publicDescriptor = viewModel.publicDescriptor,
                     let publicChangeDescriptor = viewModel.publicChangeDescriptor
                 {
+                    let hasDescriptorBackup = viewModel.addressType?.hasDescriptorBackup ?? false
                     if backupInfo.mnemonic.isEmpty {
                         Text(backupInfo.descriptor)
                             .font(.system(.caption, design: .monospaced))
@@ -40,7 +41,13 @@ struct WalletRecoveryView: View {
                     }
 
                     VStack {
-                        Text("Wallet only supports BIP86.")
+                        if hasDescriptorBackup {
+                            Text("Wallet only supports BIP86.")
+                        } else {
+                            Text(
+                                "Restore with these words, the P2MR address type, and the shrincsnet server."
+                            )
+                        }
                         Text("Backup is not synced across devices.")
                         Text("Please make sure to write it down and store it securely.")
                     }
@@ -84,39 +91,41 @@ struct WalletRecoveryView: View {
                         }
                     }
 
-                    HStack {
-                        Spacer()
+                    if hasDescriptorBackup {
+                        HStack {
+                            Spacer()
 
-                        let formattedDescriptors = """
-                            External Private: \(backupInfo.descriptor)
+                            let formattedDescriptors = """
+                                External Private: \(backupInfo.descriptor)
 
-                            External Public: \(publicDescriptor)
+                                External Public: \(publicDescriptor)
 
-                            Internal Private: \(backupInfo.changeDescriptor)
+                                Internal Private: \(backupInfo.changeDescriptor)
 
-                            Internal Public: \(publicChangeDescriptor)
-                            """
+                                Internal Public: \(publicChangeDescriptor)
+                                """
 
-                        ShareLink(item: formattedDescriptors) {
-                            HStack {
-                                Image(systemName: "square.and.arrow.up")
-                                Text("Descriptors")
-                                    .bold()
+                            ShareLink(item: formattedDescriptors) {
+                                HStack {
+                                    Image(systemName: "square.and.arrow.up")
+                                    Text("Descriptors")
+                                        .bold()
+                                }
                             }
-                        }
-                        .buttonStyle(
-                            BitcoinFilled(
-                                width: 160,
-                                height: 40,
-                                tintColor: .primary,
-                                textColor: Color(uiColor: .systemBackground),
-                                isCapsule: true
+                            .buttonStyle(
+                                BitcoinFilled(
+                                    width: 160,
+                                    height: 40,
+                                    tintColor: .primary,
+                                    textColor: Color(uiColor: .systemBackground),
+                                    isCapsule: true
+                                )
                             )
-                        )
 
-                        Spacer()
+                            Spacer()
+                        }
+                        .padding()
                     }
-                    .padding()
                 } else {
                     Text("No seed available")
                         .font(.headline)
