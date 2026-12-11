@@ -536,6 +536,167 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         }
     }
 
+    func testASecondSendSpendsTheFirstOnesChangeOnce() async throws {
+        // Two sends, one after the other, and which of them the explorer lists by the time
+        // the wallet asks. The second spends the change of the first, so only the change of
+        // the second is left. Each row for a sync and for a full scan.
+        let rows: [(listsFirst: Bool, listsSecond: Bool)] = [
+            (false, false),
+            (true, false),
+            (true, true),
+        ]
+
+        for row in rows {
+            for isFullScan in [false, true] {
+                let suite = UUID().uuidString
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                var listed: [String: [ShrincsnetTransaction]] = [:]
+                var hexes: [String: String] = [:]
+                var broadcasts: [(hex: String, txid: String)] = []
+                let service = try ShrincsnetWalletService(
+                    seed: Data((0..<32).map { UInt8($0) }),
+                    shrincsnetClient: ShrincsnetClient(
+                        transactionHex: { hexes[$0] },
+                        addressTransactions: { listed[$0] ?? [] },
+                        isTripwireTripped: { false },
+                        broadcast: { hex, txid in
+                            broadcasts.append((hex, txid))
+                            return .accepted(txid: txid)
+                        }
+                    ),
+                    defaults: defaults
+                )
+                let key = DescriptorSecretKey(
+                    networkKind: .test,
+                    mnemonic: Mnemonic(wordCount: .words12),
+                    password: nil
+                )
+                let wallet = try Wallet(
+                    descriptor: Descriptor.newBip86(
+                        secretKey: key,
+                        keychainKind: .external,
+                        networkKind: .test
+                    ),
+                    changeDescriptor: Descriptor.newBip86(
+                        secretKey: key,
+                        keychainKind: .internal,
+                        networkKind: .test
+                    ),
+                    network: .signet,
+                    persister: Persister.newInMemory()
+                )
+                let name = "\(row), full scan \(isFullScan)"
+                let block = ShrincsnetTransaction.Status(
+                    confirmed: true,
+                    blockHeight: 1_232,
+                    blockHash: String(repeating: "ab", count: 32),
+                    blockTime: 1_796_939_798
+                )
+
+                // The wallet's first address is paid 100,000 sats, in a block.
+                let first = service.nextUnusedAddress()
+                var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+                raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+                raw += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+                raw += Data([34]) + first.scriptPubkey + Data([0, 0, 0, 0])
+                let fundingTxid = try Transaction(transactionBytes: raw).computeTxid().description
+                hexes[fundingTxid] = Array(raw).hexString
+                let funding = ShrincsnetTransaction(
+                    txid: fundingTxid,
+                    vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+                    fee: 165,
+                    weight: 657,
+                    status: block
+                )
+                listed[first.address] = [funding]
+                try await service.sync()
+
+                // Each send through the P-521 leaf costs 925 sats, and pays its change to the
+                // wallet's next address.
+                var sends: [(txid: String, change: SignerAddress)] = []
+                for amount in [UInt64(30_000), 20_000] {
+                    let change = service.nextUnusedAddress()
+                    let psbt = try service.buildTransaction(
+                        wallet: wallet,
+                        address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+                        amount: amount,
+                        feeRate: 5,
+                        network: .signet
+                    )
+                    let txid = try await service.send(psbt: psbt).description
+                    hexes[txid] = broadcasts.last?.hex
+                    sends.append((txid, change))
+                }
+                let left: UInt64 = 100_000 - 30_000 - 925 - 20_000 - 925
+
+                // The explorer's account of each send, in a block.
+                let firstSend = ShrincsnetTransaction(
+                    txid: sends[0].txid,
+                    vin: [
+                        .init(
+                            txid: fundingTxid,
+                            vout: 0,
+                            prevout: .init(
+                                scriptPubkey: Array(first.scriptPubkey).hexString,
+                                value: 100_000
+                            )
+                        )
+                    ],
+                    fee: 925,
+                    weight: 739,
+                    status: block
+                )
+                let secondSend = ShrincsnetTransaction(
+                    txid: sends[1].txid,
+                    vin: [
+                        .init(
+                            txid: sends[0].txid,
+                            vout: 1,
+                            prevout: .init(
+                                scriptPubkey: Array(sends[0].change.scriptPubkey).hexString,
+                                value: 100_000 - 30_000 - 925
+                            )
+                        )
+                    ],
+                    fee: 925,
+                    weight: 739,
+                    status: block
+                )
+                if row.listsFirst {
+                    listed[first.address] = [firstSend, funding]
+                    listed[sends[0].change.address] = [firstSend]
+                }
+                if row.listsSecond {
+                    listed[sends[0].change.address] = [secondSend, firstSend]
+                    listed[sends[1].change.address] = [secondSend]
+                }
+
+                if isFullScan {
+                    try await service.fullScan()
+                } else {
+                    try await service.sync()
+                }
+
+                XCTAssertEqual(
+                    service.listUnspent().map(\.outpoint.txid.description),
+                    [sends[1].txid],
+                    name
+                )
+                XCTAssertEqual(service.listUnspent().map(\.outpoint.vout), [1], name)
+                XCTAssertEqual(service.listUnspent().map { $0.txout.value.toSat() }, [left], name)
+                XCTAssertEqual(service.listUnspent().map(\.derivationIndex), [2], name)
+                XCTAssertEqual(service.balance().total.toSat(), left, name)
+                XCTAssertEqual(
+                    service.balance().confirmed.toSat(),
+                    row.listsSecond ? left : 0,
+                    name
+                )
+                XCTAssertEqual(service.transactions().count, 3, name)
+            }
+        }
+    }
+
     func testARefusedSpendChangesNothing() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

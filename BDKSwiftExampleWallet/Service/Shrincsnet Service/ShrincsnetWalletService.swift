@@ -51,6 +51,7 @@ final class ShrincsnetWalletService {
 
     /// A spend their node took, kept until the explorer lists it.
     private struct Pending {
+        let txid: String
         let entry: Entry
         let spent: String
         let created: [Unspent]
@@ -67,7 +68,8 @@ final class ShrincsnetWalletService {
     private var unspent: [Unspent] = []
     private var rawTransactions: [String: Transaction] = [:]
     private var built: [String: Built] = [:]
-    private var pending: [String: Pending] = [:]
+    /// In the order they were sent: a later one may spend the change of an earlier one.
+    private var pending: [Pending] = []
     private var isTripwireTripped = false
 
     /// `seed` is 32 bytes. The signer makes its addresses again, in the order it first made
@@ -465,19 +467,17 @@ final class ShrincsnetWalletService {
         self.entries = entries
         self.unspent = unspent
         self.used = used
-        // A spend their node took stays in view until the explorer lists it.
-        for (txid, spend) in pending {
-            if entries[txid] == nil {
-                show(spend, txid: txid)
-            } else {
-                pending[txid] = nil
-            }
+        // A spend their node took stays in view until the explorer lists it. They are shown
+        // in the order they were sent.
+        pending.removeAll { entries[$0.txid] != nil }
+        for spend in pending {
+            show(spend)
         }
         rememberAddressCount()
     }
 
-    private func show(_ spend: Pending, txid: String) {
-        entries[txid] = spend.entry
+    private func show(_ spend: Pending) {
+        entries[spend.txid] = spend.entry
         unspent.removeAll { Self.key($0.coin.outpoint) == spend.spent }
         unspent.append(contentsOf: spend.created)
         used.formUnion(spend.created.map(\.index))
@@ -506,6 +506,7 @@ final class ShrincsnetWalletService {
                 )
             }
             let spend = Pending(
+                txid: signed.txid,
                 entry: Entry(
                     transaction: transaction,
                     chainPosition: position,
@@ -518,9 +519,9 @@ final class ShrincsnetWalletService {
                 created: created
             )
             rawTransactions[signed.txid] = transaction
-            pending[signed.txid] = spend
+            pending.append(spend)
             self.built[signed.txid] = nil
-            show(spend, txid: signed.txid)
+            show(spend)
         }
     }
 
