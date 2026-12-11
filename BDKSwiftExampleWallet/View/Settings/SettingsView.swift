@@ -110,15 +110,6 @@ struct SettingsView: View {
                     )
                 }
 
-                Section(header: Text("Experimental")) {
-                    NavigationLink("Post-Quantum Spend") {
-                        ShrincsnetView()
-                    }
-                }
-                .listRowBackground(
-                    colorScheme == .light ? Color.gray.opacity(0.1) : Color.black.opacity(0.2)
-                )
-
                 Section(header: Text("Danger Zone")) {
                     Button {
                         showingShowSeedConfirmation = true

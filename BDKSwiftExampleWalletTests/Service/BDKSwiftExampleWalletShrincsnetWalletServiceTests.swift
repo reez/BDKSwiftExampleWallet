@@ -48,20 +48,16 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         var listed: [String: [ShrincsnetTransaction]] = [:]
         var hexes: [String: String] = [:]
         let client = ShrincsnetClient(
-            requestCoins: { _, _ in "" },
             transactionHex: { hexes[$0] },
             addressTransactions: { listed[$0] ?? [] },
             isTripwireTripped: { false },
-            broadcast: { _, txid in .accepted(txid: txid) },
-            transactionURL: { _ in nil }
+            broadcast: { _, txid in .accepted(txid: txid) }
         )
         let unreachable = ShrincsnetClient(
-            requestCoins: { _, _ in throw ShrincsnetServiceError.invalidURL },
             transactionHex: { _ in throw ShrincsnetServiceError.invalidURL },
             addressTransactions: { _ in throw ShrincsnetServiceError.invalidURL },
             isTripwireTripped: { throw ShrincsnetServiceError.invalidURL },
-            broadcast: { _, _ in throw ShrincsnetServiceError.invalidURL },
-            transactionURL: { _ in nil }
+            broadcast: { _, _ in throw ShrincsnetServiceError.invalidURL }
         )
         let count = { defaults.integer(forKey: ShrincsnetWalletService.addressCountKey) }
 
@@ -175,7 +171,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         let wallet = try ShrincsnetWalletService(
             seed: Data((0..<32).map { UInt8($0) }),
             shrincsnetClient: ShrincsnetClient(
-                requestCoins: { _, _ in "" },
                 transactionHex: { hexes[$0] },
                 addressTransactions: {
                     if isExplorerDown {
@@ -184,8 +179,7 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                     return listed[$0] ?? []
                 },
                 isTripwireTripped: { false },
-                broadcast: { _, txid in .accepted(txid: txid) },
-                transactionURL: { _ in nil }
+                broadcast: { _, txid in .accepted(txid: txid) }
             ),
             defaults: defaults
         )
@@ -355,15 +349,13 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             let service = try ShrincsnetWalletService(
                 seed: Data((0..<32).map { UInt8($0) }),
                 shrincsnetClient: ShrincsnetClient(
-                    requestCoins: { _, _ in "" },
                     transactionHex: { hexes[$0] },
                     addressTransactions: { listed[$0] ?? [] },
                     isTripwireTripped: { row.tripped },
                     broadcast: { hex, txid in
                         broadcasts.append((hex, txid))
                         return .accepted(txid: txid)
-                    },
-                    transactionURL: { _ in nil }
+                    }
                 ),
                 defaults: defaults
             )
@@ -576,15 +568,13 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         let service = try ShrincsnetWalletService(
             seed: Data((0..<32).map { UInt8($0) }),
             shrincsnetClient: ShrincsnetClient(
-                requestCoins: { _, _ in "" },
                 transactionHex: { hexes[$0] },
                 addressTransactions: { listed[$0] ?? [] },
                 isTripwireTripped: { false },
                 broadcast: { _, txid in
                     broadcasts += 1
                     return try answer.get() ?? .accepted(txid: txid)
-                },
-                transactionURL: { _ in nil }
+                }
             ),
             defaults: defaults
         )
@@ -700,12 +690,10 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         let service = try ShrincsnetWalletService(
             seed: Data((0..<32).map { UInt8($0) }),
             shrincsnetClient: ShrincsnetClient(
-                requestCoins: { _, _ in "" },
                 transactionHex: { hexes[$0] },
                 addressTransactions: { listed[$0] ?? [] },
                 isTripwireTripped: { false },
-                broadcast: { _, txid in .accepted(txid: txid) },
-                transactionURL: { _ in nil }
+                broadcast: { _, txid in .accepted(txid: txid) }
             ),
             defaults: defaults
         )
@@ -872,15 +860,13 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             let wallet = try ShrincsnetWalletService(
                 seed: seed,
                 shrincsnetClient: ShrincsnetClient(
-                    requestCoins: { _, _ in "" },
                     transactionHex: { hexes[$0] },
                     addressTransactions: {
                         asked.append($0)
                         return listed[$0] ?? []
                     },
                     isTripwireTripped: { false },
-                    broadcast: { _, txid in .accepted(txid: txid) },
-                    transactionURL: { _ in nil }
+                    broadcast: { _, txid in .accepted(txid: txid) }
                 ),
                 defaults: defaults
             )
@@ -943,7 +929,6 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
             let wallet = try ShrincsnetWalletService(
                 seed: seed,
                 shrincsnetClient: ShrincsnetClient(
-                    requestCoins: { _, _ in "" },
                     transactionHex: { _ in nil },
                     addressTransactions: { address in
                         lock.withLock {
@@ -957,8 +942,7 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                         return []
                     },
                     isTripwireTripped: { false },
-                    broadcast: { _, txid in .accepted(txid: txid) },
-                    transactionURL: { _ in nil }
+                    broadcast: { _, txid in .accepted(txid: txid) }
                 ),
                 defaults: defaults
             )
@@ -1031,12 +1015,10 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                 let wallet = try ShrincsnetWalletService(
                     seed: seed,
                     shrincsnetClient: ShrincsnetClient(
-                        requestCoins: { _, _ in "" },
                         transactionHex: { $0 == txid ? row.given : nil },
                         addressTransactions: { $0 == address.address ? [listed] : [] },
                         isTripwireTripped: { false },
-                        broadcast: { _, txid in .accepted(txid: txid) },
-                        transactionURL: { _ in nil }
+                        broadcast: { _, txid in .accepted(txid: txid) }
                     ),
                     defaults: defaults
                 )

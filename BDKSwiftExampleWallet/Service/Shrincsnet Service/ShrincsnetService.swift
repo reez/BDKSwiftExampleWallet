@@ -10,7 +10,6 @@ import Foundation
 /// shrincsnet is a prototype signet for post-quantum spends. Its coins are test coins.
 private struct ShrincsnetService {
     static let explorer = Constants.Networks.Signet.Shrincsnet.explorer
-    static let faucet = "https://faucet.shrincsnet.com"
 
     private func send(
         _ string: String,
@@ -39,32 +38,6 @@ private struct ShrincsnetService {
 
     private func object(_ body: String) -> [String: Any] {
         (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] ?? [:]
-    }
-
-    /// Asks the faucet to pay `address`. Returns the paying transaction's txid.
-    func requestCoins(address: String, sats: UInt64) async throws -> String {
-        let asked = try await send("\(Self.faucet)/api/challenge")
-        let challenge = object(asked.body)
-        guard asked.status == 200,
-            let text = challenge["challenge"] as? String,
-            let bits = challenge["bits"] as? Int
-        else { throw ShrincsnetServiceError.faucet(status: asked.status, body: asked.body) }
-
-        let nonce = try ShrincsnetFaucetWork.nonce(challenge: text, bits: bits)
-        let claim: [String: Any] = [
-            "address": address,
-            "sats": sats,
-            "challenge": text,
-            "nonce": String(nonce),
-        ]
-        let paid = try await send(
-            "\(Self.faucet)/api/claim",
-            post: ("application/json", try JSONSerialization.data(withJSONObject: claim))
-        )
-        guard paid.status == 200, let txid = object(paid.body)["txid"] as? String else {
-            throw ShrincsnetServiceError.faucet(status: paid.status, body: paid.body)
-        }
-        return txid
     }
 
     /// A transaction as hex, or `nil` while the explorer does not have it yet.
@@ -117,35 +90,17 @@ private struct ShrincsnetService {
 }
 
 struct ShrincsnetClient {
-    let requestCoins: (_ address: String, _ sats: UInt64) async throws -> String
     let transactionHex: (_ txid: String) async throws -> String?
     let addressTransactions: (_ address: String) async throws -> [ShrincsnetTransaction]
     let isTripwireTripped: () async throws -> Bool
     let broadcast: (_ transactionHex: String, _ txid: String) async throws -> ShrincsnetBroadcast
-    let transactionURL: (_ txid: String) -> URL?
 }
 
 extension ShrincsnetClient {
     static let live = Self(
-        requestCoins: { try await ShrincsnetService().requestCoins(address: $0, sats: $1) },
         transactionHex: { try await ShrincsnetService().transactionHex(txid: $0) },
         addressTransactions: { try await ShrincsnetService().addressTransactions(address: $0) },
         isTripwireTripped: { try await ShrincsnetService().isTripwireTripped() },
-        broadcast: { try await ShrincsnetService().broadcast(transactionHex: $0, txid: $1) },
-        transactionURL: { URL(string: "\(ShrincsnetService.explorer)/tx/\($0)") }
+        broadcast: { try await ShrincsnetService().broadcast(transactionHex: $0, txid: $1) }
     )
 }
-
-#if DEBUG
-    extension ShrincsnetClient {
-        /// Answers nothing: for previews, where the demo is shown and not run.
-        static let mock = Self(
-            requestCoins: { _, _ in throw ShrincsnetServiceError.faucet(status: 0, body: "mock") },
-            transactionHex: { _ in nil },
-            addressTransactions: { _ in [] },
-            isTripwireTripped: { false },
-            broadcast: { _, txid in .accepted(txid: txid) },
-            transactionURL: { _ in nil }
-        )
-    }
-#endif

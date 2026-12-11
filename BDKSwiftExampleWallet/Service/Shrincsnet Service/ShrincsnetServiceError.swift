@@ -9,14 +9,8 @@ import Foundation
 
 enum ShrincsnetServiceError: Error, Equatable {
     case invalidURL
-    case faucet(status: Int, body: String)
     case explorer(status: Int, body: String)
-    case timedOut(String)
-    case tooMuchWork(bits: Int)
-    case notPaid(txid: String, address: String)
-    case acceptedBrokenSignature(txid: String)
     case refused(String)
-    case malformedTransaction
     case wrongTransaction(txid: String)
     case noCoinCovers(amount: UInt64)
     case notBuiltHere
@@ -30,22 +24,10 @@ extension ShrincsnetServiceError: LocalizedError {
         switch self {
         case .invalidURL:
             return "The shrincsnet URL is not valid."
-        case .faucet(let status, let body):
-            return "The faucet answered \(status): \(body)"
         case .explorer(let status, let body):
             return "The explorer answered \(status): \(body)"
-        case .timedOut(let waitingFor):
-            return "Gave up waiting: \(waitingFor)"
-        case .tooMuchWork(let bits):
-            return "The faucet asks for \(bits) bits of work, which is too much to do here."
-        case .notPaid(let txid, let address):
-            return "\(txid) does not pay \(address)"
-        case .acceptedBrokenSignature(let txid):
-            return "Their node took a spend with a broken signature: \(txid)"
         case .refused(let reason):
             return "Their node refused the spend: \(reason)"
-        case .malformedTransaction:
-            return "The signature is not where the transaction should have it."
         case .wrongTransaction(let txid):
             return "The explorer gave another transaction for \(txid)."
         case .noCoinCovers(let amount):
