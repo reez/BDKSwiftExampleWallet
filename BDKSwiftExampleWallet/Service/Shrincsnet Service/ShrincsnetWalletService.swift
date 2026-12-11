@@ -384,7 +384,14 @@ final class ShrincsnetWalletService {
         var fetched: [String: Transaction] = [:]
         for txid in Set(history.joined().map(\.txid)).subtracting(known) {
             guard let hex = try await shrincsnetClient.transactionHex(txid) else { continue }
-            fetched[txid] = try Transaction(transactionBytes: Data(hex.hexStringToByteArray()))
+            let transaction = try Transaction(
+                transactionBytes: Data(hex.hexStringToByteArray())
+            )
+            // The bytes must be the transaction that was asked for.
+            guard transaction.computeTxid().description == txid else {
+                throw ShrincsnetServiceError.wrongTransaction(txid: txid)
+            }
+            fetched[txid] = transaction
         }
         // The Tripwire is good to know and not needed: without an answer the last one stands.
         let tripped = try? await shrincsnetClient.isTripwireTripped()

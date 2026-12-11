@@ -974,6 +974,103 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         }
     }
 
+    func testTheExplorersBytesMustBeTheTransactionAskedFor() async throws {
+        let seed = Data((0..<32).map { UInt8($0) })
+        let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
+        let address = signer.newAddress()
+        // A transaction that pays `value` to the wallet's first address and ends in
+        // `lockTime`.
+        let raw: (UInt64, [UInt8]) -> Data = { value, lockTime in
+            var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+            raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+            raw += withUnsafeBytes(of: value.littleEndian) { Data($0) }
+            raw += Data([34]) + address.scriptPubkey + Data(lockTime)
+            return raw
+        }
+        // The explorer lists one transaction, which pays the address 100,000 sats in a block.
+        let paid = raw(100_000, [0, 0, 0, 0x65])
+        let txid = try Transaction(transactionBytes: paid).computeTxid().description
+        let hex = Array(paid).hexString
+        let listed = ShrincsnetTransaction(
+            txid: txid,
+            vin: [
+                .init(
+                    txid: [UInt8](repeating: 0x11, count: 32).hexString,
+                    vout: 0,
+                    prevout: .init(
+                        scriptPubkey: "00140e94af3271e954b314b1909eba9151ccfbd4b182",
+                        value: 5_000_000_000
+                    )
+                )
+            ],
+            vout: [.init(scriptPubkey: Array(address.scriptPubkey).hexString, value: 100_000)],
+            fee: 165,
+            weight: 657,
+            status: .init(
+                confirmed: true,
+                blockHeight: 1_232,
+                blockHash: String(repeating: "ab", count: 32),
+                blockTime: 1_796_939_798
+            )
+        )
+        // What the explorer gives when asked for that transaction's bytes, whether the wallet
+        // shows it, and the error where one is set. Each row for a sync and for a full scan.
+        let rows: [(given: String, isShown: Bool, error: ShrincsnetServiceError?)] = [
+            (hex, true, nil),
+            (Array(raw(900_000, [0, 0, 0, 0x65])).hexString, false, .wrongTransaction(txid: txid)),
+            (Array(raw(100_000, [0, 0, 0, 0x06])).hexString, false, .wrongTransaction(txid: txid)),
+            (String(hex.dropLast()), false, nil),
+            ("zz", false, nil),
+        ]
+
+        for (index, row) in rows.enumerated() {
+            for isFullScan in [false, true] {
+                let suite = UUID().uuidString
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                let wallet = try ShrincsnetWalletService(
+                    seed: seed,
+                    shrincsnetClient: ShrincsnetClient(
+                        requestCoins: { _, _ in "" },
+                        transactionHex: { $0 == txid ? row.given : nil },
+                        addressTransactions: { $0 == address.address ? [listed] : [] },
+                        isTripwireTripped: { false },
+                        broadcast: { _, txid in .accepted(txid: txid) },
+                        transactionURL: { _ in nil }
+                    ),
+                    defaults: defaults
+                )
+                XCTAssertEqual(wallet.nextUnusedAddress(), address)
+                let name = "row \(index), full scan \(isFullScan)"
+
+                var thrown: Error?
+                do {
+                    if isFullScan {
+                        try await wallet.fullScan()
+                    } else {
+                        try await wallet.sync()
+                    }
+                } catch {
+                    thrown = error
+                }
+
+                let shown = wallet.transactions().map { $0.transaction.computeTxid().description }
+                if row.isShown {
+                    XCTAssertNil(thrown, name)
+                    XCTAssertEqual(shown, [txid], name)
+                    XCTAssertEqual(wallet.balance().total.toSat(), 100_000, name)
+                } else {
+                    XCTAssertNotNil(thrown, name)
+                    if let error = row.error {
+                        XCTAssertEqual(thrown as? ShrincsnetServiceError, error, name)
+                    }
+                    XCTAssertEqual(shown, [], name)
+                    XCTAssertEqual(wallet.balance().total.toSat(), 0, name)
+                }
+            }
+        }
+    }
+
     func testTheExplorersAccountOfATransactionIsRead() throws {
         // What shrincsnet's explorer answered for an address on 2026-12-10, with the witness
         // items and the long words of each script cut short. Then a coinbase that is not in a

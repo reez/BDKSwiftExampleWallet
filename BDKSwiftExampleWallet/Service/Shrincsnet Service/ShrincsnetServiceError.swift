@@ -17,6 +17,7 @@ enum ShrincsnetServiceError: Error, Equatable {
     case acceptedBrokenSignature(txid: String)
     case refused(String)
     case malformedTransaction
+    case wrongTransaction(txid: String)
     case noCoinCovers(amount: UInt64)
     case notBuiltHere
     case signerRefused(String)
@@ -45,6 +46,8 @@ extension ShrincsnetServiceError: LocalizedError {
             return "Their node refused the spend: \(reason)"
         case .malformedTransaction:
             return "The signature is not where the transaction should have it."
+        case .wrongTransaction(let txid):
+            return "The explorer gave another transaction for \(txid)."
         case .noCoinCovers(let amount):
             return
                 "No single coin covers \(amount) sats and the fee. A P2MR spend here uses one coin."
