@@ -1090,6 +1090,96 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAnAnswerAskedForEarlierDoesNotReplaceALaterOne() async throws {
+        let seed = Data((0..<32).map { UInt8($0) })
+        let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
+        let address = signer.newAddress()
+        // A payment of 100,000 sats to the wallet's first address, in a block.
+        var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+        raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+        raw += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+        raw += Data([34]) + address.scriptPubkey + Data([0, 0, 0, 0])
+        let txid = try Transaction(transactionBytes: raw).computeTxid().description
+        let payment = ShrincsnetTransaction(
+            txid: txid,
+            vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+            fee: 165,
+            weight: 657,
+            status: .init(
+                confirmed: true,
+                blockHeight: 1_232,
+                blockHash: String(repeating: "ab", count: 32),
+                blockTime: 1_796_939_798
+            )
+        )
+        // The way the wallet asks first, and the way it asks again before the first answer
+        // is back. The first question was asked before the payment, and is answered last.
+        let rows: [(isFirstFullScan: Bool, isSecondFullScan: Bool)] = [
+            (false, false),
+            (false, true),
+            (true, false),
+            (true, true),
+        ]
+
+        for row in rows {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let lock = NSLock()
+            var questions = 0
+            let (reached, reach) = AsyncStream<Void>.makeStream()
+            let (released, release) = AsyncStream<Void>.makeStream()
+            let wallet = try ShrincsnetWalletService(
+                seed: seed,
+                shrincsnetClient: ShrincsnetClient(
+                    transactionHex: { $0 == txid ? Array(raw).hexString : nil },
+                    addressTransactions: { asked in
+                        let isFirst = lock.withLock {
+                            questions += 1
+                            return questions == 1
+                        }
+                        guard isFirst else { return asked == address.address ? [payment] : [] }
+                        // The very first question waits, and is answered with what was true
+                        // when it was asked: nothing had been paid.
+                        reach.yield()
+                        for await _ in released { break }
+                        return []
+                    },
+                    isTripwireTripped: { false },
+                    broadcast: { _, txid in .accepted(txid: txid) }
+                ),
+                defaults: defaults
+            )
+            XCTAssertEqual(wallet.nextUnusedAddress(), address)
+
+            let first = Task {
+                if row.isFirstFullScan {
+                    try await wallet.fullScan()
+                } else {
+                    try await wallet.sync()
+                }
+            }
+            for await _ in reached { break }
+            if row.isSecondFullScan {
+                try await wallet.fullScan()
+            } else {
+                try await wallet.sync()
+            }
+            XCTAssertEqual(wallet.balance().total.toSat(), 100_000, "\(row)")
+
+            release.yield()
+            try await first.value
+
+            XCTAssertEqual(wallet.balance().total.toSat(), 100_000, "\(row)")
+            XCTAssertEqual(
+                wallet.transactions().map { $0.transaction.computeTxid().description },
+                [txid],
+                "\(row)"
+            )
+            XCTAssertEqual(wallet.listUnspent().map(\.outpoint.vout), [0], "\(row)")
+        }
+    }
+
     func testTheExplorersBytesMustBeTheTransactionAskedFor() async throws {
         let seed = Data((0..<32).map { UInt8($0) })
         let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
