@@ -77,6 +77,8 @@ final class ShrincsnetWalletService {
     /// In the order they were sent: a later one may spend the change of an earlier one.
     private var pending: [Pending] = []
     private var isTripwireTripped = false
+    /// The number of the question that the Tripwire's answer came to.
+    private var tripwireAsking = 0
     /// The explorer's answer about each address, from the first on. Questions are numbered
     /// as they are asked.
     private var answers: [Answer] = []
@@ -425,11 +427,19 @@ final class ShrincsnetWalletService {
             fetched[txid] = transaction
         }
         // The Tripwire is good to know and not needed: without an answer the last one stands.
+        let asking = locked {
+            asked += 1
+            return asked
+        }
         let tripped = try? await shrincsnetClient.isTripwireTripped()
 
         locked {
             rawTransactions.merge(fetched) { known, _ in known }
-            if let tripped { isTripwireTripped = tripped }
+            // As with an address, the answer to the later question stands.
+            if let tripped, asking > tripwireAsking {
+                isTripwireTripped = tripped
+                tripwireAsking = asking
+            }
             // Two questions about an address can be on their way at once. The answer to the
             // later one stands, whichever comes back first. A full scan asks about more
             // addresses than a sync, and what it found about those stands as well.

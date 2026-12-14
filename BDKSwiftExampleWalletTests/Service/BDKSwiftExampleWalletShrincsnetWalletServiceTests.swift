@@ -1443,6 +1443,167 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         }
     }
 
+    func testTheTripwiresAnswerToTheLatestQuestionStands() async throws {
+        let seed = Data((0..<32).map { UInt8($0) })
+        let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
+        let address = signer.newAddress()
+        // A payment of 100,000 sats to the wallet's first address, in a block.
+        var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+        raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+        raw += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+        raw += Data([34]) + address.scriptPubkey + Data([0, 0, 0, 0])
+        let txid = try Transaction(transactionBytes: raw).computeTxid().description
+        let payment = ShrincsnetTransaction(
+            txid: txid,
+            vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+            fee: 165,
+            weight: 657,
+            status: .init(
+                confirmed: true,
+                blockHeight: 1_232,
+                blockHash: String(repeating: "ab", count: 32),
+                blockTime: 1_796_939_798
+            )
+        )
+        // What the explorer says of the Tripwire: to a sync that is over before the rest, to
+        // the first question, and to the second, which is asked later and answered sooner.
+        // No answer is a request that fails. Then: whether the wallet takes the Tripwire as
+        // tripped once the second is answered, and once both are.
+        let rows:
+            [(before: Bool, first: Bool?, second: Bool?, afterSecond: Bool, afterBoth: Bool)] = [
+                (false, true, true, true, true),
+                (false, true, false, false, false),
+                (false, false, true, true, true),
+                (false, false, false, false, false),
+                (false, nil, true, true, true),
+                (false, nil, false, false, false),
+                (false, true, nil, false, true),
+                (false, false, nil, false, false),
+                (false, nil, nil, false, false),
+                (true, nil, nil, true, true),
+                (true, false, nil, true, false),
+                (true, nil, false, false, false),
+                (true, false, true, true, true),
+            ]
+        // Each row for every way of asking first and asking again: a sync or a full scan.
+        let ways: [(isFirstFullScan: Bool, isSecondFullScan: Bool)] = [
+            (false, false),
+            (false, true),
+            (true, false),
+            (true, true),
+        ]
+
+        for row in rows {
+            for way in ways {
+                let suite = UUID().uuidString
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+                defer { defaults.removePersistentDomain(forName: suite) }
+                let lock = NSLock()
+                var questions = 0
+                let (reached, reach) = AsyncStream<Void>.makeStream()
+                let (released, release) = AsyncStream<Void>.makeStream()
+                let service = try ShrincsnetWalletService(
+                    seed: seed,
+                    shrincsnetClient: ShrincsnetClient(
+                        transactionHex: { $0 == txid ? Array(raw).hexString : nil },
+                        addressTransactions: { asked, _ in
+                            asked == address.address ? [payment] : []
+                        },
+                        isTripwireTripped: {
+                            let question = lock.withLock {
+                                questions += 1
+                                return questions
+                            }
+                            let answer: Bool?
+                            switch question {
+                            case 1:
+                                answer = row.before
+                            case 2:
+                                // The first question waits for its answer.
+                                reach.yield()
+                                for await _ in released { break }
+                                answer = row.first
+                            default:
+                                answer = row.second
+                            }
+                            guard let answer else { throw ShrincsnetServiceError.invalidURL }
+                            return answer
+                        },
+                        broadcast: { _, txid in .accepted(txid: txid) }
+                    ),
+                    defaults: defaults
+                )
+                let key = DescriptorSecretKey(
+                    networkKind: .test,
+                    mnemonic: Mnemonic(wordCount: .words12),
+                    password: nil
+                )
+                let wallet = try Wallet(
+                    descriptor: Descriptor.newBip86(
+                        secretKey: key,
+                        keychainKind: .external,
+                        networkKind: .test
+                    ),
+                    changeDescriptor: Descriptor.newBip86(
+                        secretKey: key,
+                        keychainKind: .internal,
+                        networkKind: .test
+                    ),
+                    network: .signet,
+                    persister: Persister.newInMemory()
+                )
+                let name = "\(row), \(way)"
+                XCTAssertEqual(service.nextUnusedAddress(), address)
+                try await service.sync()
+
+                let first = Task {
+                    if way.isFirstFullScan {
+                        try await service.fullScan()
+                    } else {
+                        try await service.sync()
+                    }
+                }
+                for await _ in reached { break }
+                if way.isSecondFullScan {
+                    try await service.fullScan()
+                } else {
+                    try await service.sync()
+                }
+                // Settings holds no choice, so a payment is built for the P-521 leaf: 925
+                // sats at 5 sats a vbyte. Once the Tripwire has tripped it is built for
+                // SHRINCS, and costs 7,963.
+                var psbt = try service.buildTransaction(
+                    wallet: wallet,
+                    address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+                    amount: 30_000,
+                    feeRate: 5,
+                    network: .signet
+                )
+                XCTAssertEqual(
+                    try service.calculateFee(tx: psbt.extractTx()).toSat(),
+                    row.afterSecond ? 7_963 : 925,
+                    name
+                )
+
+                release.yield()
+                try await first.value
+
+                psbt = try service.buildTransaction(
+                    wallet: wallet,
+                    address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+                    amount: 30_000,
+                    feeRate: 5,
+                    network: .signet
+                )
+                XCTAssertEqual(
+                    try service.calculateFee(tx: psbt.extractTx()).toSat(),
+                    row.afterBoth ? 7_963 : 925,
+                    name
+                )
+            }
+        }
+    }
+
     func testTheExplorersBytesMustBeTheTransactionAskedFor() async throws {
         let seed = Data((0..<32).map { UInt8($0) })
         let signer = try ShrincsnetSigner(seed: seed, policy: .statelessOnly)
