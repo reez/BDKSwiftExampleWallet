@@ -504,18 +504,23 @@ final class ShrincsnetWalletService {
         self.unspent = unspent
         self.used = used
         // A spend their node took stays in view until the explorer lists it. They are shown
-        // in the order they were sent.
+        // in the order they were sent. The explorer may list a later one before the one it
+        // spends from, so a coin that a listed transaction spends is left out.
         pending.removeAll { entries[$0.txid] != nil }
         for spend in pending {
-            show(spend)
+            show(spend, apartFrom: spent)
         }
         rememberAddressCount()
     }
 
-    private func show(_ spend: Pending) {
+    /// Shows a spend the explorer does not list: the coin it spends is gone, and the coins it
+    /// made are the wallet's, apart from the ones in `spent`.
+    private func show(_ spend: Pending, apartFrom spent: Set<String> = []) {
         entries[spend.txid] = spend.entry
         unspent.removeAll { Self.key($0.coin.outpoint) == spend.spent }
-        unspent.append(contentsOf: spend.created)
+        unspent.append(
+            contentsOf: spend.created.filter { !spent.contains(Self.key($0.coin.outpoint)) }
+        )
         used.formUnion(spend.created.map(\.index))
         rememberAddressCount()
     }

@@ -537,13 +537,29 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
     }
 
     func testASecondSendSpendsTheFirstOnesChangeOnce() async throws {
-        // Two sends, one after the other, and which of them the explorer lists by the time
-        // the wallet asks. The second spends the change of the first, so only the change of
-        // the second is left. Each row for a sync and for a full scan.
-        let rows: [(listsFirst: Bool, listsSecond: Bool)] = [
-            (false, false),
-            (true, false),
-            (true, true),
+        // Two sends, one after the other. The second spends the change of the first, so only
+        // the change of the second is left. The explorer is asked about one address at a
+        // time, and its answers need not agree. So each row is what it lists by the time the
+        // wallet asks: the first send at the address that was paid, either send at the
+        // address of the first one's change, and the second send at the address of its own
+        // change. Each row for a sync and for a full scan.
+        let rows: [(atPaid: Bool, atChange: [Int], atLastChange: Bool)] = [
+            (false, [], false),
+            (false, [], true),
+            (false, [0], false),
+            (false, [0], true),
+            (false, [1], false),
+            (false, [1], true),
+            (false, [0, 1], false),
+            (false, [0, 1], true),
+            (true, [], false),
+            (true, [], true),
+            (true, [0], false),
+            (true, [0], true),
+            (true, [1], false),
+            (true, [1], true),
+            (true, [0, 1], false),
+            (true, [0, 1], true),
         ]
 
         for row in rows {
@@ -663,14 +679,12 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                     weight: 739,
                     status: block
                 )
-                if row.listsFirst {
-                    listed[first.address] = [firstSend, funding]
-                    listed[sends[0].change.address] = [firstSend]
+                // Newest first, as the explorer lists them.
+                listed[first.address] = (row.atPaid ? [firstSend] : []) + [funding]
+                listed[sends[0].change.address] = row.atChange.reversed().map {
+                    [firstSend, secondSend][$0]
                 }
-                if row.listsSecond {
-                    listed[sends[0].change.address] = [secondSend, firstSend]
-                    listed[sends[1].change.address] = [secondSend]
-                }
+                listed[sends[1].change.address] = row.atLastChange ? [secondSend] : []
 
                 if isFullScan {
                     try await service.fullScan()
@@ -687,9 +701,10 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                 XCTAssertEqual(service.listUnspent().map { $0.txout.value.toSat() }, [left], name)
                 XCTAssertEqual(service.listUnspent().map(\.derivationIndex), [2], name)
                 XCTAssertEqual(service.balance().total.toSat(), left, name)
+                // The change is in a block once the explorer lists the second send anywhere.
                 XCTAssertEqual(
                     service.balance().confirmed.toSat(),
-                    row.listsSecond ? left : 0,
+                    row.atChange.contains(1) || row.atLastChange ? left : 0,
                     name
                 )
                 XCTAssertEqual(service.transactions().count, 3, name)
