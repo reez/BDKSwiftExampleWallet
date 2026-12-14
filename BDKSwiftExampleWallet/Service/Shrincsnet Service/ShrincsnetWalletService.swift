@@ -57,6 +57,12 @@ final class ShrincsnetWalletService {
         let created: [Unspent]
     }
 
+    /// What the explorer answered about one address, and the number of the question.
+    private struct Answer {
+        let asking: Int
+        let transactions: [ShrincsnetTransaction]
+    }
+
     private let lock = NSLock()
     private let signer: ShrincsnetSigner
     private let shrincsnetClient: ShrincsnetClient
@@ -71,10 +77,10 @@ final class ShrincsnetWalletService {
     /// In the order they were sent: a later one may spend the change of an earlier one.
     private var pending: [Pending] = []
     private var isTripwireTripped = false
-    /// How many times the explorer has been asked about the wallet's addresses, and which of
-    /// those answers the wallet shows.
+    /// The explorer's answer about each address, from the first on. Questions are numbered
+    /// as they are asked.
+    private var answers: [Answer] = []
     private var asked = 0
-    private var shown = 0
 
     /// `seed` is 32 bytes. The signer makes its addresses again, in the order it first made
     /// them: as many as `defaults` says the wallet has.
@@ -221,40 +227,31 @@ final class ShrincsnetWalletService {
     /// Asks the explorer what every address has been paid. One question for each address:
     /// its history also says which of its coins are spent.
     func sync(inspect: @escaping (Script, UInt64) -> Void = { _, _ in }) async throws {
-        let (asking, addresses) = locked {
-            asked += 1
-            return (asked, self.addresses)
-        }
-        var history: [[ShrincsnetTransaction]] = []
+        let addresses = locked { self.addresses }
+        var answers: [Answer] = []
         // One address at a time, so that no question waits behind another. The explorer
         // has taken more than 20 s over one of these.
         for address in addresses {
-            history.append(try await everyTransaction(of: address))
+            answers.append(try await everyTransaction(of: address))
             inspect(Script(rawOutputScript: address.scriptPubkey), UInt64(addresses.count))
         }
-        try await show(history, of: addresses, asking: asking)
+        try await show(answers)
     }
 
     /// Finds the wallet's addresses again from the recovery words alone. Addresses are made
     /// in order, so the scan walks them in order, past the ones the wallet already has, and
     /// stops after `stopGap` in a row that nothing has paid.
     func fullScan(inspect: @escaping (UInt32, Script) -> Void = { _, _ in }) async throws {
-        let asking = locked {
-            asked += 1
-            return asked
-        }
-        var scanned: [SignerAddress] = []
-        var history: [[ShrincsnetTransaction]] = []
+        var answers: [Answer] = []
         var unusedInARow = 0
-        while unusedInARow < Self.stopGap || scanned.count < locked({ addresses.count }) {
-            let address = locked { self.address(at: scanned.count) }
-            let transactions = try await everyTransaction(of: address)
-            inspect(UInt32(scanned.count), Script(rawOutputScript: address.scriptPubkey))
-            unusedInARow = transactions.isEmpty ? unusedInARow + 1 : 0
-            scanned.append(address)
-            history.append(transactions)
+        while unusedInARow < Self.stopGap || answers.count < locked({ addresses.count }) {
+            let address = locked { self.address(at: answers.count) }
+            let answer = try await everyTransaction(of: address)
+            inspect(UInt32(answers.count), Script(rawOutputScript: address.scriptPubkey))
+            unusedInARow = answer.transactions.isEmpty ? unusedInARow + 1 : 0
+            answers.append(answer)
         }
-        try await show(history, of: scanned, asking: asking)
+        try await show(answers)
     }
 
     // MARK: - Send
@@ -387,36 +384,36 @@ final class ShrincsnetWalletService {
         }
     }
 
-    /// Every transaction that pays `address` or spends from it. The explorer gives a page at
-    /// a time, and the page that follows a transaction when asked for it. Past the last
-    /// transaction it answers with nothing, or with the first page again, so it is asked
-    /// until a page holds nothing new.
-    private func everyTransaction(
-        of address: SignerAddress
-    ) async throws -> [ShrincsnetTransaction] {
+    /// Every transaction that pays `address` or spends from it, with the number of the
+    /// question. The explorer gives a page at a time, and the page that follows a transaction
+    /// when asked for it. Past the last transaction it answers with nothing, or with the
+    /// first page again, so it is asked until a page holds nothing new.
+    private func everyTransaction(of address: SignerAddress) async throws -> Answer {
+        let asking = locked {
+            asked += 1
+            return asked
+        }
         var transactions: [ShrincsnetTransaction] = []
         var seen = Set<String>()
         var after: String?
         while true {
             let page = try await shrincsnetClient.addressTransactions(address.address, after)
             let new = page.filter { seen.insert($0.txid).inserted }
-            guard let last = page.last, !new.isEmpty else { return transactions }
+            guard let last = page.last, !new.isEmpty else {
+                return Answer(asking: asking, transactions: transactions)
+            }
             transactions += new
             after = last.txid
         }
     }
 
-    /// Fetches what is still needed to show `history`, the explorer's answer for each of
-    /// `addresses`, and shows it. `asking` numbers the question it answers.
-    private func show(
-        _ history: [[ShrincsnetTransaction]],
-        of addresses: [SignerAddress],
-        asking: Int
-    ) async throws {
+    /// Fetches what is still needed to show `answers`, the explorer's answer about each of
+    /// the wallet's addresses from the first on, and shows them.
+    private func show(_ answers: [Answer]) async throws {
         // The app shows a transaction from BDK's own type, which is made from its bytes.
         let known = locked { Set(rawTransactions.keys) }
         var fetched: [String: Transaction] = [:]
-        for txid in Set(history.joined().map(\.txid)).subtracting(known) {
+        for txid in Set(answers.flatMap(\.transactions).map(\.txid)).subtracting(known) {
             guard let hex = try await shrincsnetClient.transactionHex(txid) else { continue }
             let transaction = try Transaction(
                 transactionBytes: Data(hex.hexStringToByteArray())
@@ -433,11 +430,20 @@ final class ShrincsnetWalletService {
         locked {
             rawTransactions.merge(fetched) { known, _ in known }
             if let tripped { isTripwireTripped = tripped }
-            // Two questions can be on their way at once. The answer to the later one is the
-            // one to show, whichever comes back first.
-            guard asking > shown else { return }
-            shown = asking
-            apply(history, of: addresses)
+            // Two questions about an address can be on their way at once. The answer to the
+            // later one stands, whichever comes back first. A full scan asks about more
+            // addresses than a sync, and what it found about those stands as well.
+            for (index, answer) in answers.enumerated() {
+                if index == self.answers.count {
+                    self.answers.append(answer)
+                } else if answer.asking > self.answers[index].asking {
+                    self.answers[index] = answer
+                }
+            }
+            apply(
+                self.answers.map(\.transactions),
+                of: Array(addresses.prefix(self.answers.count))
+            )
         }
     }
 
