@@ -312,6 +312,96 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         XCTAssertEqual(wallet.transactions().count, 2)
     }
 
+    func testOneWalletBuildsBothShrincsBackups() throws {
+        let key = DescriptorSecretKey(
+            networkKind: .test,
+            mnemonic: Mnemonic(wordCount: .words12),
+            password: nil
+        )
+        let wallet = try Wallet(
+            descriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .external,
+                networkKind: .test
+            ),
+            changeDescriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .internal,
+                networkKind: .test
+            ),
+            network: .signet,
+            persister: Persister.newInMemory()
+        )
+        let payTo = try Address(
+            address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+            network: .signet
+        ).scriptPubkey()
+
+        // The app uses stateless signatures. A signer kept alive for this test can also
+        // spend once with each key's first stateful signature.
+        for policy in [SigningPolicy.statelessOnly, .stateful] {
+            let stateful = policy == .stateful
+            let signer = try ShrincsnetSigner(
+                seed: Data(repeating: stateful ? 1 : 2, count: 32),
+                policy: policy
+            )
+            let txid = try Txid.fromBytes(bytes: Data(repeating: stateful ? 3 : 4, count: 32))
+            let rows:
+                [(
+                    address: SignerAddress, witness: [Int], opcode: UInt8, control: UInt8,
+                    weight: UInt64
+                )] = [
+                    (
+                        signer.newAddress(), [stateful ? 549 : 5_778, 51, 33], 0xAC, 0xC3,
+                        stateful ? 1_141 : 6_370
+                    ),
+                    (
+                        signer.newHashcoverAddress(), [stateful ? 548 : 5_777, 50, 33], 0xD2, 0xC1,
+                        stateful ? 1_139 : 6_368
+                    ),
+                ]
+            let change = signer.newAddress()
+            for (index, row) in rows.enumerated() {
+                let coin = ShrincsnetCoin(
+                    outpoint: OutPoint(txid: txid, vout: UInt32(index)),
+                    txout: TxOut(
+                        value: Amount.fromSat(satoshi: 100_000),
+                        scriptPubkey: Script(rawOutputScript: row.address.scriptPubkey)
+                    ),
+                    address: row.address
+                )
+                let budget = try signer.shrincsBudget(address: coin.address.address)
+                XCTAssertEqual(budget.signatureBytes, stateful ? 548 : 5_777)
+                let psbt = try ShrincsnetPsbt.build(
+                    wallet: wallet,
+                    coin: coin,
+                    satisfactionWeight: budget.satisfactionWeight,
+                    payTo: payTo,
+                    amount: 60_000,
+                    change: change,
+                    feeRate: 4
+                )
+                let fee = try psbt.fee()
+                let signed = try signer.signShrincs(
+                    psbt: psbt.serialize(),
+                    address: coin.address.address,
+                    signatureBytes: budget.signatureBytes
+                )
+                let tx = try Transaction(
+                    transactionBytes: Data(signed.transaction.hexStringToByteArray())
+                )
+                let witness = try XCTUnwrap(tx.input().first?.witness)
+                XCTAssertEqual(witness.map(\.count), row.witness)
+                XCTAssertEqual(witness.dropFirst().first?.last, row.opcode)
+                XCTAssertEqual(witness.last?.first, row.control)
+                XCTAssertEqual(tx.computeTxid(), try psbt.extractTx().computeTxid())
+                XCTAssertEqual(tx.weight(), row.weight)
+                XCTAssertEqual(signed.fee, fee)
+                XCTAssertEqual(fee, tx.weight())  // At 4 sat/vB each weight unit costs one sat.
+            }
+        }
+    }
+
     func testSendThroughEachLeaf() async throws {
         // What Settings holds, whether the Tripwire has tripped, and the spend that follows:
         // the sizes of its witness, its weight once signed, and the fee BDK set for it before
