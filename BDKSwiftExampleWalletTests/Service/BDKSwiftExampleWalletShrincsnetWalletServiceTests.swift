@@ -736,6 +736,8 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                 }
                 let left: UInt64 = 100_000 - 30_000 - 925 - 20_000 - 925
 
+                let unused = service.nextUnusedAddress()
+
                 // The explorer's account of each send, in a block.
                 let firstSend = ShrincsnetTransaction(
                     txid: sends[0].txid,
@@ -798,7 +800,179 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
                     name
                 )
                 XCTAssertEqual(service.transactions().count, 3, name)
+                // The change is used even when the explorer lists the spend only at its input.
+                XCTAssertEqual(service.nextUnusedAddress(), unused, name)
             }
+        }
+    }
+
+    func testAnOverlappingSendBroadcastsAndRecordsTheTransactionOnce() async throws {
+        enum SyncTiming: CaseIterable {
+            case afterReply, duringBroadcast, beforeBuild
+        }
+        for timing in SyncTiming.allCases {
+            let listedBeforeReply = timing != .afterReply
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var listed: [String: [ShrincsnetTransaction]] = [:]
+            var hexes: [String: String] = [:]
+            let (started, start) = AsyncStream<(String, String)>.makeStream()
+            let (released, release) = AsyncStream<Void>.makeStream()
+            let (asked, ask) = AsyncStream<Void>.makeStream()
+            let (answered, answer) = AsyncStream<Void>.makeStream()
+            var pauseHistory = false
+            let lock = NSLock()
+            var broadcasts = 0
+            let service = try ShrincsnetWalletService(
+                seed: Data((0..<32).map { UInt8($0) }),
+                shrincsnetClient: ShrincsnetClient(
+                    transactionHex: { hexes[$0] },
+                    addressTransactions: { address, _ in
+                        if pauseHistory {
+                            pauseHistory = false
+                            ask.yield()
+                            for await _ in answered { break }
+                        }
+                        return listed[address] ?? []
+                    },
+                    isTripwireTripped: { false },
+                    broadcast: { hex, txid in
+                        let first = lock.withLock {
+                            broadcasts += 1
+                            return broadcasts == 1
+                        }
+                        if first {
+                            start.yield((hex, txid))
+                            for await _ in released { break }
+                        }
+                        return .accepted(txid: txid)
+                    }
+                ),
+                defaults: defaults
+            )
+            let key = DescriptorSecretKey(
+                networkKind: .test,
+                mnemonic: Mnemonic(wordCount: .words12),
+                password: nil
+            )
+            let wallet = try Wallet(
+                descriptor: Descriptor.newBip86(
+                    secretKey: key,
+                    keychainKind: .external,
+                    networkKind: .test
+                ),
+                changeDescriptor: Descriptor.newBip86(
+                    secretKey: key,
+                    keychainKind: .internal,
+                    networkKind: .test
+                ),
+                network: .signet,
+                persister: Persister.newInMemory()
+            )
+            let payTo = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+            let first = service.nextUnusedAddress()
+            var raw = Data([2, 0, 0, 0, 1]) + Data(repeating: 0x11, count: 32)
+            raw += Data([0, 0, 0, 0, 0, 0xFD, 0xFF, 0xFF, 0xFF, 1])
+            raw += withUnsafeBytes(of: UInt64(100_000).littleEndian) { Data($0) }
+            raw += Data([34]) + first.scriptPubkey + Data([0, 0, 0, 0])
+            let funding = try Transaction(transactionBytes: raw)
+            let fundingTxid = funding.computeTxid().description
+            hexes[fundingTxid] = Array(raw).hexString
+            listed[first.address] = [
+                ShrincsnetTransaction(
+                    txid: fundingTxid,
+                    vin: [.init(txid: String(repeating: "11", count: 32), vout: 0, prevout: nil)],
+                    fee: 165,
+                    weight: 657,
+                    status: .init(
+                        confirmed: true,
+                        blockHeight: 1_232,
+                        blockHash: String(repeating: "ab", count: 32),
+                        blockTime: 1_796_939_798
+                    )
+                )
+            ]
+            try await service.sync()
+            // The sync only asks about the funding address. The change address does
+            // not exist until the payment is built while that question is outstanding.
+            var earlySync: Task<Void, Error>?
+            defer { answer.finish() }
+            if timing == .beforeBuild {
+                pauseHistory = true
+                earlySync = Task {
+                    defer { ask.finish() }
+                    try await service.sync()
+                }
+                for await _ in asked { break }
+            }
+            let psbt = try service.buildTransaction(
+                wallet: wallet,
+                address: payTo,
+                amount: 60_000,
+                feeRate: 5,
+                network: .signet
+            )
+
+            let change = service.nextUnusedAddress()
+            // Keep the first broadcast open while the same payment is submitted again.
+            let sending = Task {
+                defer { start.finish() }
+                return try await service.send(psbt: psbt)
+            }
+            defer { release.finish() }
+            for await (hex, id) in started {
+                if listedBeforeReply {
+                    // A sync can already see the transaction while the node's reply is in flight.
+                    hexes[id] = hex
+                    let spend = ShrincsnetTransaction(
+                        txid: id,
+                        vin: [.init(txid: fundingTxid, vout: 0, prevout: nil)],
+                        fee: 925,
+                        weight: 739,
+                        status: .init(
+                            confirmed: true,
+                            blockHeight: 1_233,
+                            blockHash: String(repeating: "cd", count: 32),
+                            blockTime: 1_796_940_000
+                        )
+                    )
+                    listed[first.address, default: []].append(spend)
+                    if let earlySync {
+                        answer.yield()
+                        try await earlySync.value
+                    } else {
+                        try await service.sync()
+                    }
+                    XCTAssertEqual(service.balance().confirmed.toSat(), 39_075)
+                }
+                break
+            }
+            do {
+                _ = try await service.send(psbt: psbt)
+                XCTFail("the same transaction is already being sent")
+            } catch {
+                XCTAssertEqual(error as? ShrincsnetServiceError, .sendInProgress)
+            }
+            release.yield()
+            let txid = try await sending.value
+            XCTAssertEqual(broadcasts, 1)
+            XCTAssertEqual(service.balance().total.toSat(), 39_075)
+            XCTAssertEqual(
+                service.listUnspent().map(\.outpoint.txid.description),
+                [txid.description]
+            )
+
+            XCTAssertNotEqual(service.nextUnusedAddress(), change)
+
+            // Keep a confirmation seen during the broadcast. Otherwise replay the pending spend once.
+            XCTAssertEqual(service.balance().confirmed.toSat(), listedBeforeReply ? 39_075 : 0)
+            try await service.sync()
+            XCTAssertEqual(service.balance().total.toSat(), 39_075)
+            XCTAssertEqual(
+                service.listUnspent().map(\.outpoint.txid.description),
+                [txid.description]
+            )
         }
     }
 

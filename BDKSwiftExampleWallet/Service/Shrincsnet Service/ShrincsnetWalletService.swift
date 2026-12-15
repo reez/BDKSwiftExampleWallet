@@ -74,6 +74,8 @@ final class ShrincsnetWalletService {
     private var unspent: [Unspent] = []
     private var rawTransactions: [String: Transaction] = [:]
     private var built: [String: Built] = [:]
+    /// Transactions being signed or waiting for a broadcast answer.
+    private var sending: Set<String> = []
     /// In the order they were sent: a later one may spend the change of an earlier one.
     private var pending: [Pending] = []
     private var isTripwireTripped = false
@@ -305,9 +307,15 @@ final class ShrincsnetWalletService {
     /// their node.
     func send(psbt: Psbt) async throws -> Txid {
         let txid = try psbt.extractTx().computeTxid()
-        guard let built = locked({ self.built[txid.description] }) else {
-            throw ShrincsnetServiceError.notBuiltHere
+        let id = txid.description
+        // Reserve the transaction before signing. A refusal or network error leaves it
+        // available to retry, and no lock is held while waiting for the node.
+        let built = try locked {
+            guard let payment = self.built[id] else { throw ShrincsnetServiceError.notBuiltHere }
+            guard sending.insert(id).inserted else { throw ShrincsnetServiceError.sendInProgress }
+            return payment
         }
+        defer { locked { _ = sending.remove(id) } }
         let signed = try sign(psbt, built)
         switch try await shrincsnetClient.broadcast(signed.transaction, signed.txid) {
         case .accepted:
@@ -450,10 +458,8 @@ final class ShrincsnetWalletService {
                     self.answers[index] = answer
                 }
             }
-            apply(
-                self.answers.map(\.transactions),
-                of: Array(addresses.prefix(self.answers.count))
-            )
+            // A payment can create a change address while the explorer is answering.
+            apply(self.answers.map(\.transactions), of: addresses)
         }
     }
 
@@ -490,6 +496,8 @@ final class ShrincsnetWalletService {
                 var received: UInt64 = 0
                 for (vout, output) in transaction.output().enumerated() {
                     guard let owner = scripts[output.scriptPubkey.toBytes()] else { continue }
+                    // Its own history may still be empty, even if this output is already spent.
+                    used.insert(owner)
                     received += output.value.toSat()
                     guard !spent.contains("\(item.txid):\(vout)") else { continue }
                     let coin = ShrincsnetCoin(
@@ -549,6 +557,9 @@ final class ShrincsnetWalletService {
         )
         let position = ChainPosition.unconfirmed(timestamp: UInt64(Date().timeIntervalSince1970))
         locked {
+            self.built[signed.txid] = nil
+            // A sync may have seen this spend before the broadcast answer arrived.
+            guard entries[signed.txid] == nil else { return }
             let scripts = scriptIndex()
             var created: [Unspent] = []
             for (vout, output) in transaction.output().enumerated() {
@@ -577,7 +588,6 @@ final class ShrincsnetWalletService {
             )
             rawTransactions[signed.txid] = transaction
             pending.append(spend)
-            self.built[signed.txid] = nil
             show(spend)
         }
     }

@@ -14,6 +14,7 @@ enum ShrincsnetServiceError: Error, Equatable {
     case wrongTransaction(txid: String)
     case noCoinCovers(amount: UInt64)
     case notBuiltHere
+    case sendInProgress
     case signerRefused(String)
     case needsRecoveryWords
     case wrongServer
@@ -33,6 +34,8 @@ extension ShrincsnetServiceError: LocalizedError {
         case .noCoinCovers(let amount):
             return
                 "No single coin covers \(amount) sats and the fee. A P2MR spend here uses one coin."
+        case .sendInProgress:
+            return "This transaction is already being sent."
         case .notBuiltHere:
             return "The wallet did not build this transaction."
         case .signerRefused(let reason):
