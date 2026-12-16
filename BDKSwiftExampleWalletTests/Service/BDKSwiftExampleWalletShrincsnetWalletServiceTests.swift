@@ -402,6 +402,132 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Same one-input payment and change type as the six physical-phone benchmark cases.
+    /// Timing stays in the release harness. This checks the signed bytes and fees offline.
+    func testStandaloneHashcoverAndFlaggedSpendsAtFourSatsPerVbyte() throws {
+        let key = DescriptorSecretKey(
+            networkKind: .test,
+            mnemonic: Mnemonic(wordCount: .words12),
+            password: nil
+        )
+        let wallet = try Wallet(
+            descriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .external,
+                networkKind: .test
+            ),
+            changeDescriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .internal,
+                networkKind: .test
+            ),
+            network: .signet,
+            persister: Persister.newInMemory()
+        )
+        let payTo = try Address(
+            address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+            network: .signet
+        ).scriptPubkey()
+        let txid = try Txid.fromBytes(bytes: Data(repeating: 51, count: 32))
+        let cases:
+            [(hashcover: Bool, backupBytes: UInt64?, witness: [Int], control: UInt8, fee: UInt64)] =
+                [
+                    (false, nil, [132, 68, 33], 0xC5, 739),
+                    (false, 548, [549, 51, 33], 0xC3, 1_141),
+                    (false, 5_777, [5_778, 51, 33], 0xC3, 6_370),
+                    (true, nil, [64, 34, 33], 0xC1, 637),
+                    (true, 548, [548, 50, 33], 0xC1, 1_139),
+                    (true, 5_777, [5_777, 50, 33], 0xC1, 6_368),
+                ]
+        for (index, row) in cases.enumerated() {
+            let signer = try ShrincsnetSigner(
+                seed: Data(repeating: UInt8(70 + index), count: 32),
+                policy: row.backupBytes == 548 ? .stateful : .statelessOnly
+            )
+            let address: SignerAddress
+            let change: SignerAddress
+            let everydayWeight: UInt64
+            if row.hashcover {
+                let source = signer.newStandaloneHashcoverAddress()
+                let destination = signer.newStandaloneHashcoverAddress()
+                // The app's PSBT builder accepts SignerAddress and reads only its script.
+                // These addresses have no P-521 leaf. Pass the actual weight separately.
+                address = SignerAddress(
+                    address: source.address,
+                    scriptPubkey: source.scriptPubkey,
+                    p521SatisfactionWeight: 0
+                )
+                change = SignerAddress(
+                    address: destination.address,
+                    scriptPubkey: destination.scriptPubkey,
+                    p521SatisfactionWeight: 0
+                )
+                everydayWeight = source.secp256k1SatisfactionWeight
+            } else {
+                address = signer.newAddress()
+                change = signer.newAddress()
+                everydayWeight = address.p521SatisfactionWeight
+            }
+            let coin = ShrincsnetCoin(
+                outpoint: OutPoint(txid: txid, vout: 0),
+                txout: TxOut(
+                    value: Amount.fromSat(satoshi: 100_000),
+                    scriptPubkey: Script(rawOutputScript: address.scriptPubkey)
+                ),
+                address: address
+            )
+            let weight: UInt64
+            if let bytes = row.backupBytes {
+                let budget = try signer.shrincsBudget(address: address.address)
+                XCTAssertEqual(budget.signatureBytes, bytes)
+                weight = budget.satisfactionWeight
+            } else {
+                weight = everydayWeight
+            }
+            let psbt = try ShrincsnetPsbt.build(
+                wallet: wallet,
+                coin: coin,
+                satisfactionWeight: weight,
+                payTo: payTo,
+                amount: 60_000,
+                change: change,
+                feeRate: 4
+            )
+            let signed: SignedSpend
+            if let bytes = row.backupBytes {
+                signed = try signer.signShrincs(
+                    psbt: psbt.serialize(),
+                    address: address.address,
+                    signatureBytes: bytes
+                )
+            } else if row.hashcover {
+                signed = try signer.signSecp256k1(psbt: psbt.serialize(), address: address.address)
+            } else {
+                signed = try signer.signP521(psbt: psbt.serialize(), address: address.address)
+            }
+            let tx = try Transaction(
+                transactionBytes: Data(signed.transaction.hexStringToByteArray())
+            )
+            let witness = try XCTUnwrap(tx.input().first?.witness)
+            XCTAssertEqual(witness.map(\.count), row.witness)
+            XCTAssertEqual(witness.last?.first, row.control)
+            XCTAssertEqual(
+                witness.dropFirst().first?.last,
+                row.hashcover && row.backupBytes != nil ? 0xD2 : 0xAC
+            )
+            XCTAssertEqual(tx.computeTxid(), try psbt.extractTx().computeTxid())
+            XCTAssertEqual(tx.weight(), row.fee)
+            XCTAssertEqual(try psbt.fee(), row.fee)
+            XCTAssertEqual(signed.fee, row.fee)
+            let outputs = tx.output()
+            XCTAssertEqual(outputs.count, 2)
+            XCTAssertEqual(outputs.first?.scriptPubkey.toBytes(), payTo.toBytes())
+            XCTAssertEqual(outputs.first?.value.toSat(), 60_000)
+            XCTAssertEqual(outputs.last?.scriptPubkey.toBytes(), change.scriptPubkey)
+            XCTAssertEqual(outputs.last?.value.toSat(), 40_000 - row.fee)
+        }
+    }
+
     func testSendThroughEachLeaf() async throws {
         // What Settings holds, whether the Tripwire has tripped, and the spend that follows:
         // the sizes of its witness, its weight once signed, and the fee BDK set for it before
