@@ -402,6 +402,103 @@ final class BDKSwiftExampleWalletShrincsnetWalletServiceTests: XCTestCase {
         }
     }
 
+    func testOfflineWaystoneSpendsAndRestoredBalance() throws {
+        let key = DescriptorSecretKey(
+            networkKind: .test,
+            mnemonic: Mnemonic(wordCount: .words12),
+            password: nil
+        )
+        let wallet = try Wallet(
+            descriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .external,
+                networkKind: .test
+            ),
+            changeDescriptor: Descriptor.newBip86(
+                secretKey: key,
+                keychainKind: .internal,
+                networkKind: .test
+            ),
+            network: .signet,
+            persister: Persister.newInMemory()
+        )
+        let payTo = try Address(
+            address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+            network: .signet
+        ).scriptPubkey()
+        let txid = try Txid.fromBytes(bytes: Data(repeating: 51, count: 32))
+        // The two policies simulate a first spend and a restore without the counters.
+        // Only the in-memory wallet and synthetic outpoint above are used.
+        let cases: [(Bool, UInt64, UInt8)] = [
+            (false, 100_000, 92), (true, 100_000, 93), (true, 65_000, 94),
+        ]
+        for (withBackup, sats, seedByte) in cases {
+            let seed = Data(repeating: seedByte, count: 32)
+            let first = try WaystoneOfflineSigner(seed: seed, policy: .stateful)
+            let restored = try WaystoneOfflineSigner(seed: seed, policy: .statelessOnly)
+            let source = try first.newAddress(withBackup: withBackup)
+            let change = try first.newAddress(withBackup: withBackup)
+            XCTAssertEqual(try restored.newAddress(withBackup: withBackup), source)
+            XCTAssertEqual(try restored.newAddress(withBackup: withBackup), change)
+
+            for (signer, recovered) in [(first, false), (restored, true)] {
+                for leaf in [ShrincsnetLeaf.p521, .shrincs] {
+                    let coin = ShrincsnetCoin(
+                        outpoint: OutPoint(txid: txid, vout: 0),
+                        txout: TxOut(
+                            value: Amount.fromSat(satoshi: sats),
+                            scriptPubkey: Script(rawOutputScript: source.scriptPubkey)
+                        ),
+                        address: source
+                    )
+                    if leaf == .shrincs && !withBackup {
+                        XCTAssertThrowsError(try signer.shrincsBudget(address: source.address))
+                        continue
+                    }
+                    let insufficient = leaf == .shrincs && recovered && sats == 65_000
+                    do {
+                        let (plan, signed) = try ShrincsnetPsbt.signOfflineWaystone(
+                            wallet: wallet,
+                            signer: signer,
+                            coin: coin,
+                            leaf: leaf,
+                            payTo: payTo,
+                            amount: 60_000,
+                            change: change,
+                            feeRate: 4
+                        )
+                        XCTAssertFalse(insufficient)
+                        let tx = try Transaction(transactionBytes: signed.transactionBytes)
+                        let witness = try XCTUnwrap(tx.input().first?.witness)
+                        let expected: UInt64
+                        switch leaf {
+                        case .p521:
+                            expected = withBackup ? 739 : 707
+                            XCTAssertEqual(witness.map(\.count), [131, 69, withBackup ? 33 : 1])
+                        case .shrincs:
+                            expected = recovered ? 6_369 : 1_140
+                            XCTAssertEqual(witness.map(\.count), [recovered ? 5_777 : 548, 51, 33])
+                        }
+                        XCTAssertEqual(tx.computeTxid(), try plan.extractTx().computeTxid())
+                        XCTAssertEqual(try plan.fee(), expected)
+                        XCTAssertEqual(signed.fee, expected)
+                        XCTAssertEqual(tx.weight(), expected)
+                        XCTAssertEqual(tx.output().first?.value.toSat(), 60_000)
+                        XCTAssertEqual(tx.output().last?.value.toSat(), sats - 60_000 - expected)
+                        XCTAssertEqual(
+                            tx.output().last?.scriptPubkey.toBytes(),
+                            change.scriptPubkey
+                        )
+                    } catch CreateTxError.CoinSelection(let message) where insufficient {
+                        // BDK drops change before reporting the minimum needed for the payment.
+                        XCTAssertTrue(message.contains("Insufficient funds"), message)
+                        XCTAssertTrue(message.contains("0.00066197 BTC"), message)
+                    }
+                }
+            }
+        }
+    }
+
     /// Same one-input payment and change type as the six physical-phone benchmark cases.
     /// Timing stays in the release harness. This checks the signed bytes and fees offline.
     func testStandaloneHashcoverAndFlaggedSpendsAtFourSatsPerVbyte() throws {

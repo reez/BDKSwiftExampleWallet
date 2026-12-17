@@ -63,4 +63,40 @@ enum ShrincsnetPsbt {
             .feeRate(feeRate: try FeeRate.fromSatPerVb(satVb: feeRate))
             .finish(wallet: wallet)
     }
+
+    /// Offline Waystone experiment. No explorer, Tripwire lookup or broadcast.
+    /// Ask the signer before building so the fee and signature use the same size.
+    static func signOfflineWaystone(
+        wallet: Wallet,
+        signer: WaystoneOfflineSigner,
+        coin: ShrincsnetCoin,
+        leaf: ShrincsnetLeaf,
+        payTo: Script,
+        amount: UInt64,
+        change: SignerAddress,
+        feeRate: UInt64
+    ) throws -> (Psbt, OfflineSpend) {
+        let backup: ShrincsBudget?
+        switch leaf {
+        case .p521:
+            backup = nil
+        case .shrincs:
+            backup = try signer.shrincsBudget(address: coin.address.address)
+        }
+        let plan = try build(
+            wallet: wallet,
+            coin: coin,
+            satisfactionWeight: backup?.satisfactionWeight ?? coin.address.p521SatisfactionWeight,
+            payTo: payTo,
+            amount: amount,
+            change: change,
+            feeRate: feeRate
+        )
+        let result = try signer.signOffline(
+            psbt: plan.serialize(),
+            address: coin.address.address,
+            backupSignatureBytes: backup?.signatureBytes
+        )
+        return (plan, result)
+    }
 }
